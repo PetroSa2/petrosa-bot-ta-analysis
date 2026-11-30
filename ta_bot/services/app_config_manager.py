@@ -22,7 +22,7 @@ except ImportError:
 from typing import Any
 
 from ta_bot.config import missing_actionable_strategies
-from ta_bot.models.app_config import AppConfig
+from ta_bot.models.app_config import AppConfig, AppConfigAudit
 from ta_bot.services.app_config_validator import validate_app_config
 from ta_bot.services.data_manager_config_client import DataManagerConfigClient
 
@@ -482,8 +482,31 @@ class AppConfigManager:
 
         Returns:
             List of audit records (most recent first)
+
+        Data Manager stores every application config change with the before and after parameters
+        (``app_config_audit``); serve that trail instead of an empty list (petrosa-cio#437).
         """
-        return []
+        if not self.data_manager_client:
+            return []
+        records = []
+        for row in await self.data_manager_client.get_app_audit_trail(limit=limit):
+            try:
+                records.append(
+                    AppConfigAudit(
+                        id=str(row.get("_id") or row.get("id") or ""),
+                        config_id=row.get("config_type"),
+                        action=row.get("action", "UPDATE"),
+                        old_config=row.get("old_parameters"),
+                        new_config=row.get("new_parameters"),
+                        changed_by=row["changed_by"],
+                        changed_at=row["changed_at"],
+                        reason=row.get("reason"),
+                        metadata={"version": row.get("version")},
+                    )
+                )
+            except Exception as e:  # one malformed row must not hide the rest
+                logger.warning(f"Skipping malformed application audit record: {e}")
+        return records
 
     async def refresh_cache(self) -> None:
         """Force refresh of cached configuration."""

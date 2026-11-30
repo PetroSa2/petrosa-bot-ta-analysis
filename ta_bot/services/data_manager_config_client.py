@@ -282,6 +282,21 @@ class DataManagerConfigClient:
             logger.error(f"Error listing strategy symbols: {e}")
             return []
 
+    async def get_app_audit_trail(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Fetch application configuration audit records, newest first (petrosa-cio#437)."""
+        if not self._session:
+            await self.connect()
+        url = f"{self.base_url}/api/v1/config/audit/application?limit={limit}"
+        try:
+            async with self._session.get(
+                url, timeout=aiohttp.ClientTimeout(total=self.timeout)
+            ) as response:
+                body = await response.json() if response.status == 200 else []
+                return body if isinstance(body, list) else []
+        except Exception as e:
+            logger.error(f"Error fetching application audit trail: {e}")
+            return []
+
     async def get_strategy_audit_trail(
         self, strategy_id: str, symbol: str | None = None, limit: int = 100
     ) -> list[dict[str, Any]]:
