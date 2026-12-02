@@ -75,13 +75,66 @@ async def test_nats_metric_failure_does_not_skip_processing():
         signal_engine=MagicMock(),
         publisher=MagicMock(),
     )
-    listener.message_size.record = MagicMock(side_effect=RuntimeError("metric down"))
-    listener._handle_candle_message = AsyncMock()
-    message = MagicMock(subject="qa.klines", data=b"{}")
+    with patch.object(
+        listener.message_size, "record", side_effect=RuntimeError("metric down")
+    ):
+        listener._handle_candle_message = AsyncMock()
+        message = MagicMock(subject="qa.klines", data=b"{}")
 
-    await listener._record_nats_message(message)
+        await listener._record_nats_message(message)
 
     listener._handle_candle_message.assert_awaited_once_with(message)
+
+
+@pytest.mark.asyncio
+async def test_subscriptions_use_metric_recording_wrapper():
+    listener = NATSListener(
+        nats_url="nats://localhost",
+        signal_engine=MagicMock(),
+        publisher=MagicMock(),
+    )
+    listener.nc.subscribe = AsyncMock()
+    listener.nc.publish = AsyncMock()
+
+    await listener._subscribe_to_candle_data()
+
+    assert listener.nc.subscribe.await_count == len(
+        listener._resolve_subscription_prefixes()
+    )
+    for call in listener.nc.subscribe.await_args_list:
+        assert call.kwargs["cb"] == listener._record_nats_message
+
+
+@pytest.mark.asyncio
+async def test_latency_metric_records_when_handler_raises():
+    import os
+
+    os.environ.pop("OTEL_SDK_DISABLED", None)
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader])
+    listener = NATSListener(
+        nats_url="nats://localhost",
+        signal_engine=MagicMock(),
+        publisher=MagicMock(),
+        meter_provider=provider,
+    )
+    listener._handle_candle_message = AsyncMock(
+        side_effect=RuntimeError("handler down")
+    )
+    message = MagicMock(subject="qa.klines", data=b"{}")
+
+    with pytest.raises(RuntimeError, match="handler down"):
+        await listener._record_nats_message(message)
+
+    provider.force_flush()
+    metrics = reader.get_metrics_data()
+    assert metrics is not None
+    latency = next(
+        metric
+        for metric in metrics.resource_metrics[0].scope_metrics[0].metrics
+        if metric.name == "petrosa_nats_consumer_latency_seconds"
+    )
+    assert latency.data.data_points[0].count == 1
 
 
 def test_health_metrics_emit_new_and_deprecated_candle_keys():
