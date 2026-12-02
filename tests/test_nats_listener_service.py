@@ -12,8 +12,10 @@ from ta_bot.health import (
     TARGETED_ZERO_DIVISION,
 )
 from ta_bot.services.nats_listener import (
+    LATENCY_BUCKETS,
     NATS_CONSUMER_LATENCY,
     NATS_MESSAGE_SIZE,
+    SIZE_BUCKETS,
     NATSListener,
 )
 
