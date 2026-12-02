@@ -193,4 +193,3 @@ async def test_candle_metrics_use_bounded_labels_and_record_boundaries(monkeypat
     latency_record.assert_called_once()
     assert latency_record.call_args.args[0] >= 0
     assert latency_record.call_args.args[1] == attributes
-
