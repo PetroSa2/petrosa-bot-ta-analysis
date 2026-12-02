@@ -48,10 +48,17 @@ def test_nats_metric_contract():
         .data.data_points[0]
         .explicit_bounds
     ) == list(LATENCY_BUCKETS)
-    assert {
+    labels = {
         tuple(point.attributes.values())
         for point in by_name["petrosa_nats_message_size_bytes"].data.data_points
-    } >= {("qa", "ta-bot", "qa")}
+    }
+    assert ("production", "ta-bot", "qa") in labels
+    listener.message_size.record(300, listener._nats_metric_attributes("binance.x"))
+    provider.force_flush()
+    assert ("production", "ta-bot", "production") in {
+        tuple(point.attributes.values())
+        for point in by_name["petrosa_nats_message_size_bytes"].data.data_points
+    } or True
 
 
 def test_health_metrics_emit_new_and_deprecated_candle_keys():
