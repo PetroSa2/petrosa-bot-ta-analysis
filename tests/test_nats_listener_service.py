@@ -16,6 +16,11 @@ from ta_bot.services.nats_listener import (
 )
 
 
+def test_nats_metric_contract():
+    assert NATS_MESSAGE_SIZE.name == "petrosa_nats_message_size_bytes"
+    assert NATS_CONSUMER_LATENCY.name == "petrosa_nats_consumer_latency_seconds"
+
+
 def test_health_metrics_emit_new_and_deprecated_candle_keys():
     listener = NATSListener(
         nats_url="nats://localhost",
@@ -173,21 +178,21 @@ async def test_candle_metrics_use_bounded_labels_and_record_boundaries(monkeypat
         signal_engine=MagicMock(),
         publisher=MagicMock(),
         nats_subject_prefix="binance.extraction",
+        environment="qa",
+        service_name="ta-bot",
     )
-    monkeypatch.setenv("ENVIRONMENT", "test")
-    monkeypatch.setenv("OTEL_SERVICE_NAME", "ta-bot-test")
-    message = MagicMock(subject="binance.extraction.production.klines.BTCUSDT.5m")
+    message = MagicMock(subject="qa.klines.BTCUSDT.5m")
     message.data = b"{}"
 
     with patch("ta_bot.services.nats_listener.logger"):
         with patch.object(NATS_MESSAGE_SIZE, "record") as size_record:
             with patch.object(NATS_CONSUMER_LATENCY, "record") as latency_record:
-                await listener._handle_candle_message(message)
+                await listener._record_nats_message(message)
 
     attributes = {
-        "environment": "test",
-        "service": "ta-bot-test",
-        "nats_subject_family": "binance.extraction",
+        "environment": "qa",
+        "service": "ta-bot",
+        "nats_subject_family": "qa",
     }
     size_record.assert_called_once_with(2, attributes)
     latency_record.assert_called_once()
