@@ -68,6 +68,22 @@ def test_nats_metric_contract(monkeypatch):
     }
 
 
+@pytest.mark.asyncio
+async def test_nats_metric_failure_does_not_skip_processing():
+    listener = NATSListener(
+        nats_url="nats://localhost",
+        signal_engine=MagicMock(),
+        publisher=MagicMock(),
+    )
+    listener.message_size.record = MagicMock(side_effect=RuntimeError("metric down"))
+    listener._handle_candle_message = AsyncMock()
+    message = MagicMock(subject="qa.klines", data=b"{}")
+
+    await listener._record_nats_message(message)
+
+    listener._handle_candle_message.assert_awaited_once_with(message)
+
+
 def test_health_metrics_emit_new_and_deprecated_candle_keys():
     listener = NATSListener(
         nats_url="nats://localhost",
