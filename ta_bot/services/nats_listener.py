@@ -108,9 +108,9 @@ class NATSListener:
         self.supported_timeframes = supported_timeframes or ["15m", "1h"]
         self.app_config_manager = app_config_manager
         self.strategy_config_manager = strategy_config_manager
-        self.environment = (
-            environment if environment in {"production", "qa"} else "production"
-        )
+        if environment not in {"production", "qa"}:
+            raise ValueError("environment must be qa or production")
+        self.environment = environment
         self.service_name = service_name
         if meter_provider is not None:
             self.message_size, self.consumer_latency = create_nats_metrics(
@@ -249,12 +249,22 @@ class NATSListener:
     async def _record_nats_message(self, msg):
         """Record NATS receipt metrics around every subscribed callback."""
         received_at = time.perf_counter()
-        attributes = self._nats_metric_attributes(msg.subject)
-        self.message_size.record(len(msg.data), attributes)
+        attributes = None
         try:
+            try:
+                attributes = self._nats_metric_attributes(msg.subject)
+                self.message_size.record(len(msg.data), attributes)
+            except Exception as exc:
+                logger.warning("NATS message-size metric failed: %s", exc)
             await self._handle_candle_message(msg)
         finally:
-            self.consumer_latency.record(time.perf_counter() - received_at, attributes)
+            if attributes is not None:
+                try:
+                    self.consumer_latency.record(
+                        time.perf_counter() - received_at, attributes
+                    )
+                except Exception as exc:
+                    logger.warning("NATS consumer-latency metric failed: %s", exc)
 
     async def _handle_candle_message(self, msg):
         """Handle incoming candle message."""

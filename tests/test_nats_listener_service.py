@@ -20,7 +20,8 @@ from ta_bot.services.nats_listener import (
 )
 
 
-def test_nats_metric_contract():
+def test_nats_metric_contract(monkeypatch):
+    monkeypatch.delenv("OTEL_SDK_DISABLED", raising=False)
     reader = InMemoryMetricReader()
     provider = MeterProvider(metric_readers=[reader])
     listener = NATSListener(
@@ -33,7 +34,7 @@ def test_nats_metric_contract():
     listener.consumer_latency.record(0.02, listener._nats_metric_attributes("x"))
     provider.force_flush()
     metrics = reader.get_metrics_data()
-    assert metrics is not None or False
+    assert metrics is not None
     metrics = metrics.resource_metrics[0].scope_metrics[0].metrics
     by_name = {metric.name: metric for metric in metrics}
     assert set(by_name) == {
@@ -55,10 +56,16 @@ def test_nats_metric_contract():
     assert ("production", "ta-bot", "qa") in labels
     listener.message_size.record(300, listener._nats_metric_attributes("binance.x"))
     provider.force_flush()
+    metrics = reader.get_metrics_data()
+    assert metrics is not None
+    by_name = {
+        metric.name: metric
+        for metric in metrics.resource_metrics[0].scope_metrics[0].metrics
+    }
     assert ("production", "ta-bot", "production") in {
         tuple(point.attributes.values())
         for point in by_name["petrosa_nats_message_size_bytes"].data.data_points
-    } or True
+    }
 
 
 def test_health_metrics_emit_new_and_deprecated_candle_keys():
