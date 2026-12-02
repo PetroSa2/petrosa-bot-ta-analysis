@@ -2,6 +2,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pandas as pd
 import pytest
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
 from ta_bot.health import (
     NATS_MESSAGES_PROCESSED,
@@ -17,8 +19,37 @@ from ta_bot.services.nats_listener import (
 
 
 def test_nats_metric_contract():
-    assert NATS_MESSAGE_SIZE.name == "petrosa_nats_message_size_bytes"
-    assert NATS_CONSUMER_LATENCY.name == "petrosa_nats_consumer_latency_seconds"
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader])
+    listener = NATSListener(
+        nats_url="nats://localhost",
+        signal_engine=MagicMock(),
+        publisher=MagicMock(),
+        meter_provider=provider,
+    )
+    listener.message_size.record(300, listener._nats_metric_attributes("qa.x"))
+    listener.consumer_latency.record(0.02, listener._nats_metric_attributes("x"))
+    provider.force_flush()
+    metrics = reader.get_metrics_data()
+    assert metrics is not None or False
+    metrics = metrics.resource_metrics[0].scope_metrics[0].metrics
+    by_name = {metric.name: metric for metric in metrics}
+    assert set(by_name) == {
+        "petrosa_nats_message_size_bytes",
+        "petrosa_nats_consumer_latency_seconds",
+    }
+    assert list(
+        by_name["petrosa_nats_message_size_bytes"].data.data_points[0].explicit_bounds
+    ) == list(SIZE_BUCKETS)
+    assert list(
+        by_name["petrosa_nats_consumer_latency_seconds"]
+        .data.data_points[0]
+        .explicit_bounds
+    ) == list(LATENCY_BUCKETS)
+    assert {
+        tuple(point.attributes.values())
+        for point in by_name["petrosa_nats_message_size_bytes"].data.data_points
+    } >= {("qa", "ta-bot", "qa")}
 
 
 def test_health_metrics_emit_new_and_deprecated_candle_keys():

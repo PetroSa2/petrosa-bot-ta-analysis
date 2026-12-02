@@ -11,6 +11,8 @@ from collections import deque
 from typing import Any
 
 from nats.aio.client import Client as NATS
+from opentelemetry import metrics
+from opentelemetry.sdk.metrics import MeterProvider
 from petrosa_otel import get_meter
 
 from ta_bot.core.signal_engine import SignalEngine
@@ -27,38 +29,30 @@ from ta_bot.services.publisher import SignalPublisher
 
 logger = logging.getLogger(__name__)
 
+SIZE_BUCKETS = (256, 1024, 4096, 16384, 65536, 262144, 1048576)
+LATENCY_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5)
+
+
+def create_nats_metrics(meter=None):
+    meter = meter or get_meter("ta_bot.services.nats_listener")
+    return (
+        meter.create_histogram(
+            name="petrosa_nats_message_size_bytes",
+            description="NATS candle message size",
+            unit="By",
+            explicit_bucket_boundaries_advisory=SIZE_BUCKETS,
+        ),
+        meter.create_histogram(
+            name="petrosa_nats_consumer_latency_seconds",
+            description="NATS candle consumer latency",
+            unit="s",
+            explicit_bucket_boundaries_advisory=LATENCY_BUCKETS,
+        ),
+    )
+
+
 _METER = get_meter("ta_bot.services.nats_listener")
-NATS_MESSAGE_SIZE = _METER.create_histogram(
-    name="petrosa_nats_message_size_bytes",
-    description="NATS candle message size",
-    unit="By",
-    explicit_bucket_boundaries_advisory=(
-        256,
-        1024,
-        4096,
-        16384,
-        65536,
-        262144,
-        1048576,
-    ),
-)
-NATS_CONSUMER_LATENCY = _METER.create_histogram(
-    name="petrosa_nats_consumer_latency_seconds",
-    description="NATS candle consumer latency",
-    unit="s",
-    explicit_bucket_boundaries_advisory=(
-        0.005,
-        0.01,
-        0.025,
-        0.05,
-        0.1,
-        0.25,
-        0.5,
-        1,
-        2.5,
-        5,
-    ),
-)
+NATS_MESSAGE_SIZE, NATS_CONSUMER_LATENCY = create_nats_metrics(_METER)
 
 
 class NATSListener:
@@ -78,6 +72,7 @@ class NATSListener:
         strategy_config_manager: StrategyConfigManager | None = None,
         environment: str = "production",
         service_name: str = "ta-bot",
+        meter_provider: MeterProvider | None = None,
     ):
         """
         Initialize the NATS listener.
@@ -117,6 +112,15 @@ class NATSListener:
             environment if environment in {"production", "qa"} else "production"
         )
         self.service_name = service_name
+        if meter_provider is not None:
+            self.message_size, self.consumer_latency = create_nats_metrics(
+                meter_provider.get_meter("ta_bot.services.nats_listener")
+            )
+        else:
+            self.message_size, self.consumer_latency = (
+                NATS_MESSAGE_SIZE,
+                NATS_CONSUMER_LATENCY,
+            )
         self.nc = NATS()
         self.subscriptions: list[Any] = []
         self.data_manager_gateway = DataManagerGateway()
@@ -246,11 +250,11 @@ class NATSListener:
         """Record NATS receipt metrics around every subscribed callback."""
         received_at = time.perf_counter()
         attributes = self._nats_metric_attributes(msg.subject)
-        NATS_MESSAGE_SIZE.record(len(msg.data), attributes)
+        self.message_size.record(len(msg.data), attributes)
         try:
             await self._handle_candle_message(msg)
         finally:
-            NATS_CONSUMER_LATENCY.record(time.perf_counter() - received_at, attributes)
+            self.consumer_latency.record(time.perf_counter() - received_at, attributes)
 
     async def _handle_candle_message(self, msg):
         """Handle incoming candle message."""
