@@ -9,7 +9,11 @@ from ta_bot.health import (
     TARGETED_RUNTIME_WARNING,
     TARGETED_ZERO_DIVISION,
 )
-from ta_bot.services.nats_listener import NATSListener
+from ta_bot.services.nats_listener import (
+    NATS_CONSUMER_LATENCY,
+    NATS_MESSAGE_SIZE,
+    NATSListener,
+)
 
 
 def test_health_metrics_emit_new_and_deprecated_candle_keys():
@@ -160,3 +164,33 @@ async def test_candle_message_logs_debug_without_writing_stdout(capsys):
     mock_logger.debug.assert_called_once_with(
         "NATS message received on %s", message.subject
     )
+
+
+@pytest.mark.asyncio
+async def test_candle_metrics_use_bounded_labels_and_record_boundaries(monkeypatch):
+    listener = NATSListener(
+        nats_url="nats://localhost",
+        signal_engine=MagicMock(),
+        publisher=MagicMock(),
+        nats_subject_prefix="binance.extraction",
+    )
+    monkeypatch.setenv("ENVIRONMENT", "test")
+    monkeypatch.setenv("OTEL_SERVICE_NAME", "ta-bot-test")
+    message = MagicMock(subject="binance.extraction.production.klines.BTCUSDT.5m")
+    message.data = b"{}"
+
+    with patch("ta_bot.services.nats_listener.logger"):
+        with patch.object(NATS_MESSAGE_SIZE, "record") as size_record:
+            with patch.object(NATS_CONSUMER_LATENCY, "record") as latency_record:
+                await listener._handle_candle_message(message)
+
+    attributes = {
+        "environment": "test",
+        "service": "ta-bot-test",
+        "nats_subject_family": "binance.extraction",
+    }
+    size_record.assert_called_once_with(2, attributes)
+    latency_record.assert_called_once()
+    assert latency_record.call_args.args[0] >= 0
+    assert latency_record.call_args.args[1] == attributes
+
