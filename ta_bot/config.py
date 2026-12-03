@@ -95,9 +95,10 @@ class Config:
 
     # Optional settings with defaults
     log_level: str = os.getenv("LOG_LEVEL", os.getenv("TA_BOT_LOG_LEVEL", "INFO"))
-    environment: str = os.getenv(
-        "ENVIRONMENT", os.getenv("TA_BOT_ENVIRONMENT", "production")
-    )
+    deployment_tier: str = os.getenv("DEPLOYMENT_TIER", "")
+    if deployment_tier not in {"qa", "production"}:
+        raise ValueError("DEPLOYMENT_TIER must be qa or production")
+    environment: str = deployment_tier
     health_check_interval: int = 30
     max_retries: int = 3
     timeout: int = 30

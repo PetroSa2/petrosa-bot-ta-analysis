@@ -11,6 +11,9 @@ from collections import deque
 from typing import Any
 
 from nats.aio.client import Client as NATS
+from opentelemetry import metrics
+from opentelemetry.sdk.metrics import MeterProvider
+from petrosa_otel import get_meter
 
 from ta_bot.core.signal_engine import SignalEngine
 from ta_bot.health import (
@@ -25,6 +28,31 @@ from ta_bot.services.data_manager_gateway import DataManagerGateway
 from ta_bot.services.publisher import SignalPublisher
 
 logger = logging.getLogger(__name__)
+
+SIZE_BUCKETS = (256, 1024, 4096, 16384, 65536, 262144, 1048576)
+LATENCY_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5)
+
+
+def create_nats_metrics(meter=None):
+    meter = meter or get_meter("ta_bot.services.nats_listener")
+    return (
+        meter.create_histogram(
+            name="petrosa_nats_message_size_bytes",
+            description="NATS candle message size",
+            unit="By",
+            explicit_bucket_boundaries_advisory=SIZE_BUCKETS,
+        ),
+        meter.create_histogram(
+            name="petrosa_nats_consumer_latency_seconds",
+            description="NATS candle consumer latency",
+            unit="s",
+            explicit_bucket_boundaries_advisory=LATENCY_BUCKETS,
+        ),
+    )
+
+
+_METER = get_meter("ta_bot.services.nats_listener")
+NATS_MESSAGE_SIZE, NATS_CONSUMER_LATENCY = create_nats_metrics(_METER)
 
 
 class NATSListener:
@@ -42,6 +70,9 @@ class NATSListener:
         supported_timeframes: list[str] | None = None,
         app_config_manager: AppConfigManager | None = None,
         strategy_config_manager: StrategyConfigManager | None = None,
+        environment: str = "production",
+        service_name: str = "ta-bot",
+        meter_provider: MeterProvider | None = None,
     ):
         """
         Initialize the NATS listener.
@@ -77,6 +108,19 @@ class NATSListener:
         self.supported_timeframes = supported_timeframes or ["15m", "1h"]
         self.app_config_manager = app_config_manager
         self.strategy_config_manager = strategy_config_manager
+        if environment not in {"production", "qa"}:
+            raise ValueError("environment must be qa or production")
+        self.environment = environment
+        self.service_name = service_name
+        if meter_provider is not None:
+            self.message_size, self.consumer_latency = create_nats_metrics(
+                meter_provider.get_meter("ta_bot.services.nats_listener")
+            )
+        else:
+            self.message_size, self.consumer_latency = (
+                NATS_MESSAGE_SIZE,
+                NATS_CONSUMER_LATENCY,
+            )
         self.nc = NATS()
         self.subscriptions: list[Any] = []
         self.data_manager_gateway = DataManagerGateway()
@@ -95,6 +139,14 @@ class NATSListener:
         self._started_at: float | None = None
         self._last_message_at: float | None = None
         self._last_summary_at = 0.0
+
+    def _nats_metric_attributes(self, subject: str) -> dict[str, str]:
+        """Return only bounded, non-sensitive NATS metric attributes."""
+        return {
+            "environment": self.environment,
+            "service": self.service_name,
+            "nats_subject_family": "qa" if subject.startswith("qa.") else "production",
+        }
 
     async def start(self):
         """Start the NATS listener."""
@@ -176,7 +228,7 @@ class NATSListener:
                 subscription = await self.nc.subscribe(
                     subject,
                     queue=self.nats_queue_group,
-                    cb=self._handle_candle_message,
+                    cb=self._record_nats_message,
                 )
                 self.subscriptions.append(subscription)
                 logger.info(f"✅ SUCCESSFULLY subscribed to: {subject}")
@@ -193,6 +245,26 @@ class NATSListener:
             )
         except Exception as e:
             logger.error(f"NATS self-test publication failed: {e}")
+
+    async def _record_nats_message(self, msg):
+        """Record NATS receipt metrics around every subscribed callback."""
+        received_at = time.perf_counter()
+        attributes = None
+        try:
+            try:
+                attributes = self._nats_metric_attributes(msg.subject)
+                self.message_size.record(len(msg.data), attributes)
+            except Exception as exc:
+                logger.warning("NATS message-size metric failed: %s", exc)
+            await self._handle_candle_message(msg)
+        finally:
+            if attributes is not None:
+                try:
+                    self.consumer_latency.record(
+                        time.perf_counter() - received_at, attributes
+                    )
+                except Exception as exc:
+                    logger.warning("NATS consumer-latency metric failed: %s", exc)
 
     async def _handle_candle_message(self, msg):
         """Handle incoming candle message."""
