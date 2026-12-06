@@ -353,6 +353,7 @@ class SignalEngine:
         strategy_config: dict[str, Any] | None,
     ) -> Signal | None:
         """Attach the closed-bar contract and suppress duplicate evaluations."""
+        signal.entry_ref_price = float(df["close"].iloc[-1])
         bar_open = self._last_bar_open(df)
         interval = self._timeframe_delta(period)
         if bar_open is None or interval is None:
@@ -498,6 +499,18 @@ class SignalEngine:
 
         return indicators
 
+    @staticmethod
+    def _last_finite_atr(indicators: dict[str, Any]) -> float | None:
+        """Last ATR(14) value of the signal bar, or None when missing or not finite."""
+        atr = indicators.get("atr")
+        if atr is None:
+            return None
+        try:
+            value = float(atr.iloc[-1]) if isinstance(atr, pd.Series) else float(atr)
+        except (TypeError, ValueError, IndexError):
+            return None
+        return value if math.isfinite(value) else None
+
     def _run_strategy(
         self,
         strategy,
@@ -615,6 +628,12 @@ class SignalEngine:
                         f"  {strategy_name}: Invalid signal generated - validation failed"
                     )
                     return None
+
+                atr_value = self._last_finite_atr(indicators)
+                if atr_value is not None and signal.action in ("buy", "sell"):
+                    if signal.metadata is None:
+                        signal.metadata = {}
+                    signal.metadata["atr"] = atr_value
 
                 logger.debug("Signal validated", extra={"strategy": strategy_name})
                 return signal
