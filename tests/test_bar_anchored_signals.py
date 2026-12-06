@@ -91,3 +91,62 @@ def test_restart_reemits_same_deterministic_key():
     second = _engine().analyze_candles(_candles(last_open), "BTCUSDT", "5m")[0]
     assert first.signal_key == second.signal_key
     assert first.to_dict()["bar_open_time"] == second.to_dict()["bar_open_time"]
+
+
+def _atr_candles(last_open: datetime, n: int = 40) -> pd.DataFrame:
+    stamps = [last_open - timedelta(minutes=5 * (n - 1 - i)) for i in range(n)]
+    base = [100.0 + (i % 5) for i in range(n)]
+    return pd.DataFrame(
+        {
+            "timestamp": stamps,
+            "open": base,
+            "high": [b + 2 for b in base],
+            "low": [b - 2 for b in base],
+            "close": [b + 0.5 for b in base],
+            "volume": [10.0] * n,
+        }
+    )
+
+
+def test_signal_stores_entry_ref_price_and_atr():
+    candles = _atr_candles(datetime.now(UTC) - timedelta(minutes=10))
+    signals = _engine().analyze_candles(candles, "BTCUSDT", "5m")
+
+    assert len(signals) == 1
+    sig = signals[0]
+    expected_atr = float(SignalEngine().indicators.atr(candles).iloc[-1])
+    assert sig.entry_ref_price == float(candles["close"].iloc[-1])
+    assert sig.metadata["atr"] == pytest.approx(expected_atr)
+    assert expected_atr > 0
+    assert sig.to_dict()["entry_ref_price"] == sig.entry_ref_price
+
+
+def test_signal_without_finite_atr_has_no_atr_key():
+    # 2 candles: ATR(14) is NaN
+    signals = _engine().analyze_candles(
+        _candles(datetime.now(UTC) - timedelta(minutes=10)), "BTCUSDT", "5m"
+    )
+
+    assert len(signals) == 1
+    assert "atr" not in signals[0].metadata
+    assert signals[0].entry_ref_price == 101.0
+
+
+@pytest.mark.parametrize(
+    "bad", [None, float("nan"), float("inf"), pd.Series(dtype=float)]
+)
+def test_last_finite_atr_rejects_missing_values(bad):
+    assert SignalEngine._last_finite_atr({"atr": bad}) is None
+    assert SignalEngine._last_finite_atr({}) is None
+
+
+def test_to_dict_has_entry_ref_price_for_legacy_signal():
+    sig = Signal(
+        strategy_id="s",
+        symbol="BTCUSDT",
+        action="buy",
+        confidence=0.5,
+        current_price=1.0,
+        price=1.0,
+    )
+    assert sig.to_dict()["entry_ref_price"] is None
