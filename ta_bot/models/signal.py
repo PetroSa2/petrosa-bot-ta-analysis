@@ -158,6 +158,9 @@ class Signal(BaseModel):
     signal_key: str | None = Field(
         None, description="Deterministic idempotency key for this strategy/bar"
     )
+    entry_ref_price: float | None = Field(
+        None, description="Close of the signal bar, stored for later stop analysis"
+    )
 
     # FR52 / P1.5-AC1 (#251) — content-addressable max-leverage opinion
     # carried from the producer to CIO. `None` (not 0) means "no

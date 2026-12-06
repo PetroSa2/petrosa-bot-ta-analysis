@@ -21,7 +21,8 @@ except ImportError:
     UTC = timezone.utc  # noqa: UP017
 from typing import Any
 
-from ta_bot.models.app_config import AppConfig
+from ta_bot.config import missing_actionable_strategies
+from ta_bot.models.app_config import AppConfig, AppConfigAudit
 from ta_bot.services.app_config_validator import validate_app_config
 from ta_bot.services.data_manager_config_client import DataManagerConfigClient
 
@@ -58,6 +59,7 @@ class AppConfigManager:
         # Background tasks
         self._cache_refresh_task: asyncio.Task | None = None
         self._running = False
+        self._last_allowlist_report: tuple[tuple[str, str, str], ...] | None = None
 
     async def start(self) -> None:
         """Start the configuration manager and background tasks."""
@@ -115,6 +117,9 @@ class AppConfigManager:
                 config_doc = await self.data_manager_client.get_app_config()
                 if config_doc and config_doc.get("version", 0) > 0:
                     result = self._doc_to_config_result(config_doc, "data_manager")
+                    await self._report_missing_actionable_strategies(
+                        result["enabled_strategies"]
+                    )
                     self._set_cache(result)
                     result["cache_hit"] = False
                     result["load_time_ms"] = (time.time() - start_time) * 1000
@@ -144,6 +149,55 @@ class AppConfigManager:
         # same configuration request and hitting the rate limiter again.
         self._set_cache(result)
         return result
+
+    async def _report_missing_actionable_strategies(
+        self, enabled_strategies: list[str]
+    ) -> None:
+        """Report actionable strategies absent from the runtime allowlist once per change."""
+        missing_strategies = missing_actionable_strategies(enabled_strategies)
+        if not missing_strategies:
+            self._last_allowlist_report = None
+            return
+
+        classifications: list[tuple[str, str, str]] = []
+        for strategy_id in sorted(missing_strategies):
+            try:
+                entry = await self.data_manager_client.get_cio_pause_entry(strategy_id)
+            except Exception:
+                entry = None
+            if (
+                entry
+                and entry.get("status")
+                and not entry.get("resumed_at")
+                and not entry.get("gave_up_at")
+            ):
+                reason = (
+                    entry.get("pause_reason")
+                    or entry.get("reason")
+                    or entry.get("gave_up_reason")
+                    or "CIO auto-resume pause"
+                )
+                classifications.append((strategy_id, "paused", str(reason)))
+            else:
+                classifications.append((strategy_id, "unexplained", ""))
+
+        snapshot = tuple(classifications)
+        if snapshot == self._last_allowlist_report:
+            return
+        self._last_allowlist_report = snapshot
+
+        for strategy_id, classification, reason in classifications:
+            if classification == "paused":
+                logger.warning(
+                    "Runtime strategy allowlist excludes CIO-paused strategy %s: %s",
+                    strategy_id,
+                    reason,
+                )
+            else:
+                logger.error(
+                    "Runtime strategy allowlist is missing unexplained actionable strategy: %s",
+                    strategy_id,
+                )
 
     async def set_config(
         self,
@@ -428,8 +482,31 @@ class AppConfigManager:
 
         Returns:
             List of audit records (most recent first)
+
+        Data Manager stores every application config change with the before and after parameters
+        (``app_config_audit``); serve that trail instead of an empty list (petrosa-cio#437).
         """
-        return []
+        if not self.data_manager_client:
+            return []
+        records = []
+        for row in await self.data_manager_client.get_app_audit_trail(limit=limit):
+            try:
+                records.append(
+                    AppConfigAudit(
+                        id=str(row.get("_id") or row.get("id") or ""),
+                        config_id=row.get("config_type"),
+                        action=row.get("action", "UPDATE"),
+                        old_config=row.get("old_parameters"),
+                        new_config=row.get("new_parameters"),
+                        changed_by=row["changed_by"],
+                        changed_at=row["changed_at"],
+                        reason=row.get("reason"),
+                        metadata={"version": row.get("version")},
+                    )
+                )
+            except Exception as e:  # one malformed row must not hide the rest
+                logger.warning(f"Skipping malformed application audit record: {e}")
+        return records
 
     async def refresh_cache(self) -> None:
         """Force refresh of cached configuration."""
