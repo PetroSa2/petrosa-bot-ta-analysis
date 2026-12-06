@@ -195,6 +195,8 @@ async def main():
             nats_subject_prefix=config.nats_subject_prefix,
             nats_subject_prefix_production=config.nats_subject_prefix_production,
             nats_queue_group=config.nats_queue_group,
+            environment=config.environment,
+            service_name=config.otel_service_name,
             supported_symbols=supported_symbols,
             supported_timeframes=supported_timeframes,
             app_config_manager=app_config_manager,  # Pass runtime config manager

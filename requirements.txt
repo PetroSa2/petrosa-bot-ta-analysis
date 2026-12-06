@@ -23,12 +23,12 @@ nats-py>=2.0.0
 numpy>=2.0.0
 
 # OpenTelemetry Core
-opentelemetry-api>=1.20.0
+opentelemetry-api>=1.30.0
 
 # OpenTelemetry Auto-Instrumentation
 opentelemetry-distro>=0.41b0
-opentelemetry-exporter-otlp-proto-grpc>=1.20.0
-opentelemetry-exporter-otlp-proto-http>=1.20.0
+opentelemetry-exporter-otlp-proto-grpc>=1.30.0
+opentelemetry-exporter-otlp-proto-http>=1.30.0
 opentelemetry-instrumentation>=0.41b0
 opentelemetry-instrumentation-aiohttp-client>=0.41b0
 opentelemetry-instrumentation-fastapi>=0.45b0
@@ -37,7 +37,7 @@ opentelemetry-instrumentation-logging>=0.41b0
 # OpenTelemetry Manual Instrumentations
 opentelemetry-instrumentation-requests>=0.41b0
 opentelemetry-instrumentation-urllib3>=0.41b0
-opentelemetry-sdk>=1.20.0
+opentelemetry-sdk>=1.30.0
 
 # OpenTelemetry Semantic Conventions
 opentelemetry-semantic-conventions>=0.41b0
