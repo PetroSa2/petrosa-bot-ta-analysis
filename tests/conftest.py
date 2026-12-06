@@ -14,6 +14,7 @@ import pytest
 os.environ["OTEL_NO_AUTO_INIT"] = "1"
 os.environ["OTEL_SDK_DISABLED"] = "true"
 os.environ["OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED"] = "false"
+os.environ["DEPLOYMENT_TIER"] = "qa"
 
 
 def pytest_configure(config):
