@@ -2,13 +2,19 @@
 Signal engine that coordinates all trading strategies.
 """
 
+import hashlib
+import json
 import logging
 import math
+import os
 import time
+from collections import Counter, OrderedDict
+from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 
 import pandas as pd
 from petrosa_otel import get_meter, get_tracer
+from prometheus_client import Counter as PrometheusCounter
 
 from ta_bot.core.indicators import Indicators
 from ta_bot.models.signal import Signal, SignalStrength, SignalType
@@ -52,6 +58,12 @@ from ta_bot.strategies.volume_surge_breakout import VolumeSurgeBreakoutStrategy
 
 logger = logging.getLogger(__name__)
 
+SIGNALS_SUPPRESSED = PrometheusCounter(
+    "ta_signals_suppressed",
+    "Signals suppressed by the in-memory idempotency guard",
+    ["reason"],
+)
+
 # Get tracer for manual spans
 tracer = get_tracer("ta_bot.core.signal_engine")
 
@@ -59,7 +71,7 @@ tracer = get_tracer("ta_bot.core.signal_engine")
 class SignalEngine:
     """Main signal engine that coordinates all trading strategies."""
 
-    def __init__(self):
+    def __init__(self, dedupe_cache_size: int | None = None):
         """Initialize the signal engine with all strategies."""
         self.strategies = {
             # Original Petrosa strategies
@@ -95,28 +107,38 @@ class SignalEngine:
             "bear_trap_sell": BearTrapSellStrategy(),
         }
         self.indicators = Indicators()
+        self._cycle_outcomes: Counter[str] = Counter()
+        self._signals_by_strategy_outcome: Counter[tuple[str, str]] = Counter()
+        self._cycle_latencies_seconds: list[float] = []
+        self._dedupe_cache_size = max(
+            1,
+            dedupe_cache_size
+            if dedupe_cache_size is not None
+            else int(os.getenv("SIGNAL_DEDUPE_CACHE_SIZE", "10000")),
+        )
+        self._seen_signal_keys: OrderedDict[str, None] = OrderedDict()
 
         # Initialize OpenTelemetry metrics
         meter = get_meter("ta_bot.core.signal_engine")
 
-        # Counter for signals generated (by symbol, strategy, timeframe, action)
+        # TA signal metrics use only bounded catalog labels.
         self.signal_counter = meter.create_counter(
-            name="ta_bot.signals.generated",
+            name="petrosa_ta_signals_total",
             description="Number of trading signals generated",
             unit="1",
         )
 
         # Histogram for signal processing latency
         self.signal_latency = meter.create_histogram(
-            name="ta_bot.signal.processing_duration",
+            name="petrosa_ta_cycle_duration_seconds",
             description="Signal processing duration",
-            unit="ms",
+            unit="s",
         )
 
         # Counter for strategies run per analysis cycle
         self.strategies_run_counter = meter.create_counter(
-            name="ta_bot.strategies.run",
-            description="Number of strategies run per analysis cycle",
+            name="petrosa_ta_cycles_total",
+            description="Number of TA analysis cycles",
             unit="1",
         )
 
@@ -178,20 +200,23 @@ class SignalEngine:
             start_time = time.time()
 
             if df is None or len(df) == 0:
-                logger.warning("No candle data provided for analysis")
+                logger.debug("No candle data provided for analysis")
+                self._cycle_outcomes["no_data"] += 1
                 span.set_attribute("result", "no_data")
                 return []
 
-            logger.info(f"=== Starting signal analysis for {symbol} {period} ===")
-            logger.info(f"Dataframe shape: {df.shape}")
+            logger.debug("Starting signal analysis")
+            logger.debug("Candle data received", extra={"candle_count": len(df)})
 
             # Calculate all technical indicators
             indicators = self._calculate_indicators(df)
-            logger.info(f"Calculated {len(indicators)} technical indicators")
+            logger.debug(
+                "Calculated technical indicators", extra={"count": len(indicators)}
+            )
 
             # Get current price from the latest candle
             current_price = float(df["close"].iloc[-1])
-            logger.info(f"Current price: {current_price}")
+            logger.debug("Current price available")
             span.set_attribute("current_price", current_price)
 
             # Determine which strategies to run
@@ -207,20 +232,20 @@ class SignalEngine:
                     f"Running {len(strategies_to_run)} enabled strategies (out of {len(self.strategies)} total)"
                 )
             else:
-                logger.info(f"Running all {len(strategies_to_run)} strategies")
+                logger.debug(
+                    "Running all strategies", extra={"count": len(strategies_to_run)}
+                )
 
             span.set_attribute("strategies_count", len(strategies_to_run))
 
             # Record strategies run count for this analysis cycle
-            self.strategies_run_counter.add(
-                len(strategies_to_run), {"symbol": symbol, "timeframe": period}
-            )
+            self.strategies_run_counter.add(1, {"strategy": "all"})
 
             signals = []
 
             # Run each strategy
             for strategy_name, strategy in strategies_to_run.items():
-                logger.info(f"--- Running {strategy_name} strategy ---")
+                logger.debug("Running strategy", extra={"strategy": strategy_name})
                 signal = self._run_strategy(
                     strategy,
                     strategy_name,
@@ -237,17 +262,25 @@ class SignalEngine:
                         min_confidence is not None
                         and signal.confidence < min_confidence
                     ):
-                        logger.info(
-                            f"❌ {strategy_name}: Signal filtered (confidence {signal.confidence:.2f} < min {min_confidence:.2f})"
-                        )
+                        logger.debug("Signal filtered by minimum confidence")
                         continue
                     if (
                         max_confidence is not None
                         and signal.confidence > max_confidence
                     ):
-                        logger.info(
-                            f"❌ {strategy_name}: Signal filtered (confidence {signal.confidence:.2f} > max {max_confidence:.2f})"
-                        )
+                        logger.debug("Signal filtered by maximum confidence")
+                        continue
+
+                    signal = self._anchor_signal(
+                        signal,
+                        df,
+                        symbol,
+                        period,
+                        strategy_configs.get(strategy_name)
+                        if strategy_configs
+                        else None,
+                    )
+                    if signal is None:
                         continue
 
                     signals.append(signal)
@@ -259,22 +292,21 @@ class SignalEngine:
                     self.signal_counter.add(
                         1,
                         {
-                            "symbol": symbol,
-                            "timeframe": period,
                             "strategy": strategy_name,
-                            "action": signal.action,
+                            "outcome": "generated",
+                            "reason": "strategy_signal",
                         },
                     )
                 else:
-                    logger.info(f"❌ {strategy_name}: No signal - conditions not met")
+                    logger.debug("No signal; strategy conditions not met")
 
             # Calculate processing duration
             duration_ms = (time.time() - start_time) * 1000
 
             # Record processing latency metric
             self.signal_latency.record(
-                duration_ms,
-                {"symbol": symbol, "timeframe": period},
+                duration_ms / 1000,
+                {"strategy": "all"},
             )
 
             # Add final span attributes
@@ -282,9 +314,155 @@ class SignalEngine:
             span.set_attribute("processing_duration_ms", duration_ms)
 
             logger.info(
-                f"=== Strategy analysis complete: {len(signals)} signals generated in {duration_ms:.2f}ms ==="
+                "TA analysis cycle complete", extra={"signal_count": len(signals)}
             )
+            self._cycle_latencies_seconds.append(duration_ms / 1000)
+            self._cycle_outcomes["generated" if signals else "no_signal"] += 1
             return signals
+
+    def metrics_summary(self) -> dict[str, Any]:
+        """Return bounded fields for the periodic SUMMARY record."""
+        values = sorted(self._cycle_latencies_seconds)
+
+        def percentile(ratio: float) -> float:
+            if not values:
+                return 0.0
+            return round(
+                values[min(len(values) - 1, int((len(values) - 1) * ratio))], 6
+            )
+
+        return {
+            "signals_by_strategy_outcome": {
+                f"{strategy}:{outcome}": count
+                for (
+                    strategy,
+                    outcome,
+                ), count in self._signals_by_strategy_outcome.items()
+            },
+            "signals_by_outcome": dict(self._cycle_outcomes),
+            "cycles": len(values),
+            "latency_seconds": {"p50": percentile(0.5), "p95": percentile(0.95)},
+        }
+
+    def _anchor_signal(
+        self,
+        signal: Signal,
+        df: pd.DataFrame,
+        symbol: str,
+        period: str,
+        strategy_config: dict[str, Any] | None,
+    ) -> Signal | None:
+        """Attach the closed-bar contract and suppress duplicate evaluations."""
+        signal.entry_ref_price = float(df["close"].iloc[-1])
+        bar_open = self._last_bar_open(df)
+        interval = self._timeframe_delta(period)
+        if bar_open is None or interval is None:
+            # Never drop a signal because the anchor cannot be computed (petrosa-bot-ta-analysis#364): publish it
+            # without the closed-bar contract (no bar times, no signal key, so no per-bar dedupe) and say why.
+            logger.warning(
+                "Publishing signal without a bar anchor: strategy=%s symbol=%s period=%r bar_open=%s "
+                "interval=%s index_type=%s index_tz=%s columns=%s last_timestamp=%r",
+                signal.strategy_id,
+                symbol,
+                period,
+                bar_open,
+                interval,
+                type(df.index).__name__,
+                getattr(df.index, "tz", None),
+                list(df.columns)[:10],
+                self._last_timestamp_repr(df),
+            )
+            return signal
+        bar_close = bar_open + interval
+        if bar_close > datetime.now(UTC):
+            logger.info("Skipping signal from still-forming candle at %s", bar_open)
+            return None
+
+        params = (strategy_config or {}).get("parameters", {})
+        params_json = json.dumps(
+            params, sort_keys=True, separators=(",", ":"), default=str
+        )
+        params_hash = hashlib.sha1(
+            params_json.encode(), usedforsecurity=False
+        ).hexdigest()
+        bar_open_ms = int(bar_open.timestamp() * 1000)
+        key_material = "|".join(
+            (
+                signal.strategy_id,
+                symbol,
+                period,
+                signal.action,
+                str(bar_open_ms),
+                params_hash,
+            )
+        )
+        signal_key = hashlib.sha1(
+            key_material.encode(), usedforsecurity=False
+        ).hexdigest()
+        if signal_key in self._seen_signal_keys:
+            self._seen_signal_keys.move_to_end(signal_key)
+            SIGNALS_SUPPRESSED.labels(reason="duplicate_bar").inc()
+            return None
+        self._seen_signal_keys[signal_key] = None
+        self._seen_signal_keys.move_to_end(signal_key)
+        while len(self._seen_signal_keys) > self._dedupe_cache_size:
+            self._seen_signal_keys.popitem(last=False)
+
+        signal.bar_open_time = bar_open
+        signal.bar_close_time = bar_close
+        signal.signal_key = signal_key
+        close_price = float(df["close"].iloc[-1])
+        if signal.metadata is None:
+            signal.metadata = {}
+        if "entry_price" in signal.metadata:
+            signal.metadata["reference_price"] = signal.metadata.pop("entry_price")
+        signal.metadata["entry_price"] = close_price
+        return signal
+
+    @staticmethod
+    def _last_timestamp_repr(df: pd.DataFrame) -> Any:
+        """The last candle timestamp as the frame holds it, for the warning (never raises)."""
+        try:
+            return (
+                df.index[-1]
+                if isinstance(df.index, pd.DatetimeIndex)
+                else df["timestamp"].iloc[-1]
+            )
+        except Exception:
+            return None
+
+    @staticmethod
+    def _last_bar_open(df: pd.DataFrame) -> datetime | None:
+        """Read the latest candle open from either an index or timestamp column, as an aware UTC datetime.
+
+        data-manager serves candle timestamps as ISO strings **without** a timezone (``2026-10-08T00:30:00``),
+        which are UTC; ``data_manager_client`` turns them into a naive DatetimeIndex. A naive timestamp is
+        therefore UTC (treating it as unknown dropped every signal, petrosa-bot-ta-analysis#364).
+        """
+        try:
+            value = (
+                df.index[-1]
+                if isinstance(df.index, pd.DatetimeIndex)
+                else df["timestamp"].iloc[-1]
+            )
+            timestamp = pd.Timestamp(value)
+        except (KeyError, IndexError, ValueError, TypeError):
+            return None
+        if pd.isna(timestamp):
+            return None
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.tz_localize("UTC")
+        return timestamp.to_pydatetime().astimezone(UTC)
+
+    @staticmethod
+    def _timeframe_delta(period: str) -> timedelta | None:
+        units = {"m": 60, "h": 3600, "d": 86400}
+        if not period or period[-1] not in units:
+            return None
+        try:
+            return timedelta(seconds=int(period[:-1]) * units[period[-1]])
+        except ValueError:
+            return None
 
     def _calculate_indicators(self, df: pd.DataFrame) -> dict[str, Any]:
         """Calculate all technical indicators for the dataframe."""
@@ -320,6 +498,18 @@ class SignalEngine:
         indicators["wick_ratio"] = self.indicators.candle_wick_ratio(df)
 
         return indicators
+
+    @staticmethod
+    def _last_finite_atr(indicators: dict[str, Any]) -> float | None:
+        """Last ATR(14) value of the signal bar, or None when missing or not finite."""
+        atr = indicators.get("atr")
+        if atr is None:
+            return None
+        try:
+            value = float(atr.iloc[-1]) if isinstance(atr, pd.Series) else float(atr)
+        except (TypeError, ValueError, IndexError):
+            return None
+        return value if math.isfinite(value) else None
 
     def _run_strategy(
         self,
@@ -371,21 +561,23 @@ class SignalEngine:
                     1,
                     {
                         "strategy": strategy_name,
-                        "symbol": symbol,
-                        "timeframe": period,
-                        "status": "success",
-                        "signal_generated": "yes" if signal else "no",
+                        "outcome": "generated" if signal else "no_signal",
+                        "reason": "execution",
                     },
                 )
 
                 if not signal:
-                    logger.info(f"  {strategy_name}: No signal returned by strategy")
+                    logger.debug(
+                        "Strategy returned no signal", extra={"strategy": strategy_name}
+                    )
                     return None
 
                 # Log strategy-specific details
-                logger.info(f"  {strategy_name}: Signal type: {signal.action}")
+                logger.debug(
+                    "Strategy returned signal", extra={"strategy": strategy_name}
+                )
                 if signal.metadata:
-                    logger.info(f"  {strategy_name}: Metadata: {signal.metadata}")
+                    logger.debug("Strategy metadata available")
 
                 # CRITICAL FIX: Ensure all signals have stop_loss and take_profit
                 # If strategy didn't set them, calculate using risk management
@@ -437,7 +629,13 @@ class SignalEngine:
                     )
                     return None
 
-                logger.info(f"  {strategy_name}: Signal validated successfully")
+                atr_value = self._last_finite_atr(indicators)
+                if atr_value is not None and signal.action in ("buy", "sell"):
+                    if signal.metadata is None:
+                        signal.metadata = {}
+                    signal.metadata["atr"] = atr_value
+
+                logger.debug("Signal validated", extra={"strategy": strategy_name})
                 return signal
 
             except Exception as e:
@@ -449,10 +647,8 @@ class SignalEngine:
                     1,
                     {
                         "strategy": strategy_name,
-                        "symbol": symbol,
-                        "timeframe": period,
-                        "status": "error",
-                        "signal_generated": "no",
+                        "outcome": "error",
+                        "reason": "exception",
                     },
                 )
                 return None

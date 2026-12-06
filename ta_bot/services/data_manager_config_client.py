@@ -11,6 +11,8 @@ from typing import Any
 import aiohttp
 from aiohttp import ClientSession, ClientTimeout
 
+from .data_manager_identity import data_manager_headers
+
 logger = logging.getLogger(__name__)
 
 
@@ -61,6 +63,7 @@ class DataManagerConfigClient:
         self.timeout = timeout
         self.max_retries = max_retries
         self._session: aiohttp.ClientSession | None = None
+        self._headers = data_manager_headers()
 
         logger.info(
             f"Initialized Data Manager config client: {self.base_url} (timeout={self.timeout}s)"
@@ -71,7 +74,8 @@ class DataManagerConfigClient:
         try:
             if not self._session:
                 self._session = aiohttp.ClientSession(
-                    timeout=aiohttp.ClientTimeout(total=self.timeout)
+                    timeout=aiohttp.ClientTimeout(total=self.timeout),
+                    headers=self._headers,
                 )
 
             # Simple health check to verify connectivity
@@ -116,7 +120,7 @@ class DataManagerConfigClient:
                 timeout=aiohttp.ClientTimeout(total=self.timeout),
             ) as response:
                 if response.status == 200:
-                    return await response.json()
+                    return self._unwrap_envelope(await response.json())
                 else:
                     logger.warning(
                         f"Failed to fetch application config: {response.status}"
@@ -126,6 +130,31 @@ class DataManagerConfigClient:
         except Exception as e:
             logger.error(f"Error fetching application config: {e}")
             return self._get_default_config()
+
+    async def get_cio_pause_entry(self, strategy_id: str) -> dict[str, Any] | None:
+        """Return the read-only CIO auto-resume entry for a strategy."""
+        if not self._session:
+            await self.connect()
+
+        try:
+            async with self._session.get(
+                f"{self.base_url}/api/v1/cio/auto-resume/entries/{strategy_id}",
+                timeout=aiohttp.ClientTimeout(total=self.timeout),
+            ) as response:
+                if response.status == 404:
+                    return None
+                if response.status != 200:
+                    logger.warning(
+                        "Failed to fetch CIO pause entry for %s: %s",
+                        strategy_id,
+                        response.status,
+                    )
+                    return None
+                payload = self._unwrap_envelope(await response.json())
+                return payload if isinstance(payload, dict) else None
+        except Exception as e:
+            logger.warning("Error fetching CIO pause entry for %s: %s", strategy_id, e)
+            return None
 
     async def set_app_config(
         self, config_data: dict[str, Any], changed_by: str, reason: str | None = None
@@ -196,7 +225,7 @@ class DataManagerConfigClient:
                 url, timeout=aiohttp.ClientTimeout(total=self.timeout)
             ) as response:
                 if response.status == 200:
-                    return await response.json()
+                    return self._unwrap_envelope(await response.json())
                 else:
                     logger.debug(
                         f"No specific config found for {strategy_id} ({symbol or 'global'})"
@@ -231,8 +260,7 @@ class DataManagerConfigClient:
                     return None
                 if response.status != 200:
                     return None
-                payload = await response.json()
-                return payload.get("data", payload)
+                return self._unwrap_envelope(await response.json())
         except Exception as e:
             logger.error(f"Error fetching strategy config record: {e}")
             return None
@@ -252,6 +280,21 @@ class DataManagerConfigClient:
                 return payload.get("symbols", [])
         except Exception as e:
             logger.error(f"Error listing strategy symbols: {e}")
+            return []
+
+    async def get_app_audit_trail(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Fetch application configuration audit records, newest first (petrosa-cio#437)."""
+        if not self._session:
+            await self.connect()
+        url = f"{self.base_url}/api/v1/config/audit/application?limit={limit}"
+        try:
+            async with self._session.get(
+                url, timeout=aiohttp.ClientTimeout(total=self.timeout)
+            ) as response:
+                body = await response.json() if response.status == 200 else []
+                return body if isinstance(body, list) else []
+        except Exception as e:
+            logger.error(f"Error fetching application audit trail: {e}")
             return []
 
     async def get_strategy_audit_trail(
@@ -403,6 +446,20 @@ class DataManagerConfigClient:
         except Exception as e:
             logger.error(f"Error deleting strategy config for {strategy_id}: {e}")
             return False
+
+    @staticmethod
+    def _unwrap_envelope(payload: Any) -> Any:
+        """Return the record inside a data-manager ``{"success", "data"}`` envelope.
+
+        Data-manager config endpoints respond with
+        ``{"success": true, "data": {...}}``. Callers expect the inner record
+        (e.g. ``version``, ``enabled_strategies``); reading those keys from the
+        envelope silently yields defaults (#335). Bare records are returned
+        unchanged for backward compatibility.
+        """
+        if isinstance(payload, dict) and "data" in payload:
+            return payload["data"]
+        return payload
 
     def _get_default_config(self) -> dict[str, Any]:
         """Return a safe default application configuration."""

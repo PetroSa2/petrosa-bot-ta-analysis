@@ -6,12 +6,21 @@ import asyncio
 import json
 import logging
 import time
+import warnings
 from collections import deque
 from typing import Any
 
 from nats.aio.client import Client as NATS
+from opentelemetry import metrics
+from opentelemetry.sdk.metrics import MeterProvider
+from petrosa_otel import get_meter
 
 from ta_bot.core.signal_engine import SignalEngine
+from ta_bot.health import (
+    NATS_MESSAGES_PROCESSED,
+    record_targeted_exception,
+    record_targeted_runtime_warning,
+)
 from ta_bot.services.app_config_manager import AppConfigManager
 from ta_bot.services.config_manager import StrategyConfigManager
 from ta_bot.services.data_manager_client import MIN_WARMUP_CANDLES
@@ -19,6 +28,31 @@ from ta_bot.services.data_manager_gateway import DataManagerGateway
 from ta_bot.services.publisher import SignalPublisher
 
 logger = logging.getLogger(__name__)
+
+SIZE_BUCKETS = (256, 1024, 4096, 16384, 65536, 262144, 1048576)
+LATENCY_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5)
+
+
+def create_nats_metrics(meter=None):
+    meter = meter or get_meter("ta_bot.services.nats_listener")
+    return (
+        meter.create_histogram(
+            name="petrosa_nats_message_size_bytes",
+            description="NATS candle message size",
+            unit="By",
+            explicit_bucket_boundaries_advisory=SIZE_BUCKETS,
+        ),
+        meter.create_histogram(
+            name="petrosa_nats_consumer_latency_seconds",
+            description="NATS candle consumer latency",
+            unit="s",
+            explicit_bucket_boundaries_advisory=LATENCY_BUCKETS,
+        ),
+    )
+
+
+_METER = get_meter("ta_bot.services.nats_listener")
+NATS_MESSAGE_SIZE, NATS_CONSUMER_LATENCY = create_nats_metrics(_METER)
 
 
 class NATSListener:
@@ -36,6 +70,9 @@ class NATSListener:
         supported_timeframes: list[str] | None = None,
         app_config_manager: AppConfigManager | None = None,
         strategy_config_manager: StrategyConfigManager | None = None,
+        environment: str = "production",
+        service_name: str = "ta-bot",
+        meter_provider: MeterProvider | None = None,
     ):
         """
         Initialize the NATS listener.
@@ -71,6 +108,19 @@ class NATSListener:
         self.supported_timeframes = supported_timeframes or ["15m", "1h"]
         self.app_config_manager = app_config_manager
         self.strategy_config_manager = strategy_config_manager
+        if environment not in {"production", "qa"}:
+            raise ValueError("environment must be qa or production")
+        self.environment = environment
+        self.service_name = service_name
+        if meter_provider is not None:
+            self.message_size, self.consumer_latency = create_nats_metrics(
+                meter_provider.get_meter("ta_bot.services.nats_listener")
+            )
+        else:
+            self.message_size, self.consumer_latency = (
+                NATS_MESSAGE_SIZE,
+                NATS_CONSUMER_LATENCY,
+            )
         self.nc = NATS()
         self.subscriptions: list[Any] = []
         self.data_manager_gateway = DataManagerGateway()
@@ -88,6 +138,15 @@ class NATSListener:
         self.messages_received = 0
         self._started_at: float | None = None
         self._last_message_at: float | None = None
+        self._last_summary_at = 0.0
+
+    def _nats_metric_attributes(self, subject: str) -> dict[str, str]:
+        """Return only bounded, non-sensitive NATS metric attributes."""
+        return {
+            "environment": self.environment,
+            "service": self.service_name,
+            "nats_subject_family": "qa" if subject.startswith("qa.") else "production",
+        }
 
     async def start(self):
         """Start the NATS listener."""
@@ -169,7 +228,7 @@ class NATSListener:
                 subscription = await self.nc.subscribe(
                     subject,
                     queue=self.nats_queue_group,
-                    cb=self._handle_candle_message,
+                    cb=self._record_nats_message,
                 )
                 self.subscriptions.append(subscription)
                 logger.info(f"✅ SUCCESSFULLY subscribed to: {subject}")
@@ -187,15 +246,32 @@ class NATSListener:
         except Exception as e:
             logger.error(f"NATS self-test publication failed: {e}")
 
+    async def _record_nats_message(self, msg):
+        """Record NATS receipt metrics around every subscribed callback."""
+        received_at = time.perf_counter()
+        attributes = None
+        try:
+            try:
+                attributes = self._nats_metric_attributes(msg.subject)
+                self.message_size.record(len(msg.data), attributes)
+            except Exception as exc:
+                logger.warning("NATS message-size metric failed: %s", exc)
+            await self._handle_candle_message(msg)
+        finally:
+            if attributes is not None:
+                try:
+                    self.consumer_latency.record(
+                        time.perf_counter() - received_at, attributes
+                    )
+                except Exception as exc:
+                    logger.warning("NATS consumer-latency metric failed: %s", exc)
+
     async def _handle_candle_message(self, msg):
         """Handle incoming candle message."""
-        # RAW PRINT FOR DEBUGGING - BYPASSING ALL LOGGERS
-        import sys
-
-        sys.stdout.write(f"\n[RAW] !!! NATS MESSAGE RECEIVED ON {msg.subject} !!!\n")
-        sys.stdout.flush()
+        logger.debug("NATS message received on %s", msg.subject)
 
         self.messages_received += 1
+        NATS_MESSAGES_PROCESSED.inc()
         self._last_message_at = time.monotonic()
 
         try:
@@ -329,25 +405,18 @@ class NATSListener:
             else:
                 active_timeframes = self.supported_timeframes
 
-            # Check if symbol and timeframe are supported.
-            # Logged at WARNING (not DEBUG, per #265): a config-drift mismatch
-            # between the extractor's published symbols/timeframes and this
-            # bot's active_symbols/active_timeframes would otherwise silently
-            # drop every inbound message with zero visible trace at default
-            # log levels.
+            # Expected symbol/timeframe skips are DEBUG to avoid per-event noise.
             if symbol not in active_symbols:
-                logger.warning(
-                    f"Skipping unsupported symbol: {symbol} (active: {active_symbols})"
-                )
+                logger.debug("Skipping unsupported symbol", extra={"symbol": symbol})
                 return
 
             if period not in active_timeframes:
-                logger.warning(
-                    f"Skipping unsupported timeframe: {period} (active: {active_timeframes})"
+                logger.debug(
+                    "Skipping unsupported timeframe", extra={"timeframe": period}
                 )
                 return
 
-            logger.info(f"Processing extraction completion for {symbol} {period}")
+            logger.debug("Processing extraction completion")
 
             # Fetch candle data through Data Manager (see MIN_WARMUP_CANDLES: sized for the
             # hungriest strategy, not just EMA200)
@@ -364,10 +433,10 @@ class NATSListener:
                 return
 
             if df is None or len(df) == 0:
-                logger.warning(f"No candle data available for {symbol} {period}")
+                logger.debug("No candle data available")
                 return
 
-            logger.info(f"Fetched {len(df)} candles for {symbol} {period}")
+            logger.debug("Fetched candle data", extra={"candle_count": len(df)})
 
             # Extract runtime configuration parameters
             enabled_strategies = None
@@ -392,21 +461,31 @@ class NATSListener:
             # blocking the asyncio event loop and causing readiness probe timeouts.
             loop = asyncio.get_running_loop()
             _analysis_start = time.perf_counter()
-            signals = await loop.run_in_executor(
-                None,
-                lambda: self.signal_engine.analyze_candles(
-                    df=df,
-                    symbol=symbol,
-                    period=period,
-                    enabled_strategies=enabled_strategies,
-                    min_confidence=min_confidence,
-                    max_confidence=max_confidence,
-                    strategy_configs=strategy_configs,
-                ),
-            )
+            with warnings.catch_warnings(record=True) as analysis_warnings:
+                warnings.simplefilter("always", RuntimeWarning)
+                try:
+                    signals = await loop.run_in_executor(
+                        None,
+                        lambda: self.signal_engine.analyze_candles(
+                            df=df,
+                            symbol=symbol,
+                            period=period,
+                            enabled_strategies=enabled_strategies,
+                            min_confidence=min_confidence,
+                            max_confidence=max_confidence,
+                            strategy_configs=strategy_configs,
+                        ),
+                    )
+                except ZeroDivisionError as analysis_error:
+                    record_targeted_exception(analysis_error)
+                    raise
+                finally:
+                    for analysis_warning in analysis_warnings:
+                        record_targeted_runtime_warning(analysis_warning.message)
             self._recent_analysis_latencies.append(
                 time.perf_counter() - _analysis_start
             )
+            self._emit_summary_if_due()
 
             if signals:
                 logger.info(f"Generated {len(signals)} signals for {symbol} {period}")
@@ -446,6 +525,26 @@ class NATSListener:
                 )
         except Exception as e:
             logger.error(f"Error processing symbol {symbol} {period}: {e}")
+            self._emit_summary_if_due(force=True)
+
+    def _emit_summary_if_due(self, *, force: bool = False) -> None:
+        """Emit one bounded INFO summary every five minutes or on shutdown."""
+        now = time.monotonic()
+        if not force and now - self._last_summary_at < 300:
+            return
+        summary = self.signal_engine.metrics_summary()
+        logger.info(
+            json.dumps(
+                {
+                    "event": "SUMMARY",
+                    "window_seconds": 300,
+                    "service": "petrosa-bot-ta-analysis",
+                    **summary,
+                },
+                sort_keys=True,
+            )
+        )
+        self._last_summary_at = now
 
     def get_health_metrics(self) -> dict[str, Any]:
         """Expose readable health signals for BotTaAnalysisHealthEvaluator (#248, #265)."""
@@ -490,6 +589,7 @@ class NATSListener:
 
             await self.data_manager_gateway.disconnect()
 
+            self._emit_summary_if_due(force=True)
             logger.info("NATS listener cleaned up")
 
         except Exception as e:

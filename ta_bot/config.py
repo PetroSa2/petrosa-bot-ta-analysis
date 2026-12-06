@@ -19,6 +19,25 @@ Startup configuration (this file) is used when:
 import os
 from dataclasses import dataclass, field
 
+ACTIONABLE_STRATEGIES = frozenset(
+    {
+        "rsi_extreme_reversal",
+        "mean_reversion_scalper",
+        "hammer_reversal_pattern",
+        "inside_bar_breakout",
+        "band_fade_reversal",
+        "doji_reversal",
+        "volume_surge_breakout",
+        "ema_slope_reversal_sell",
+        "range_break_pop",
+        "minervini_trend_template",
+    }
+)
+
+
+def missing_actionable_strategies(enabled_strategies: list[str]) -> set[str]:
+    return ACTIONABLE_STRATEGIES.difference(enabled_strategies)
+
 
 @dataclass
 class Config:
@@ -76,9 +95,10 @@ class Config:
 
     # Optional settings with defaults
     log_level: str = os.getenv("LOG_LEVEL", os.getenv("TA_BOT_LOG_LEVEL", "INFO"))
-    environment: str = os.getenv(
-        "ENVIRONMENT", os.getenv("TA_BOT_ENVIRONMENT", "production")
-    )
+    deployment_tier: str = os.getenv("DEPLOYMENT_TIER", "")
+    if deployment_tier not in {"qa", "production"}:
+        raise ValueError("DEPLOYMENT_TIER must be qa or production")
+    environment: str = deployment_tier
     health_check_interval: int = 30
     max_retries: int = 3
     timeout: int = 30
@@ -142,6 +162,7 @@ class Config:
     # which still clears the `>=` comparison in `SignalEngine.analyze_candles`).
     min_confidence: float = 0.70
     max_confidence: float = 0.95
+    signal_dedupe_cache_size: int = int(os.getenv("SIGNAL_DEDUPE_CACHE_SIZE", "10000"))
 
     # Risk management
     max_positions: int = 10
