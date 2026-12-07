@@ -23,6 +23,7 @@ from ta_bot.models.strategy_config import (
     StrategyLifecycleEvent,
     StrategyLifecycleState,
 )
+from ta_bot.services.data_manager_identity import data_manager_headers
 
 logger = logging.getLogger(__name__)
 
@@ -205,7 +206,9 @@ class StrategyLifecycleManager:
         hits = 0
         base_url = self._data_manager_url.rstrip("/")
         try:
-            async with httpx.AsyncClient(timeout=_DATA_MANAGER_JOIN_TIMEOUT) as client:
+            async with httpx.AsyncClient(
+                timeout=_DATA_MANAGER_JOIN_TIMEOUT, headers=data_manager_headers()
+            ) as client:
                 for event in events:
                     decision_id = event.get("decision_id")
                     if not decision_id:
