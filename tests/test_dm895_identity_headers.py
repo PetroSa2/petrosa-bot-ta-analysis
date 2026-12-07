@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -83,7 +84,7 @@ def test_cli_data_manager_calls_carry_identity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("DM_SERVICE_TOKEN", "tok-123")
-    fake = _FakeOpener(_FakeResponse(200, json.dumps({}).encode()))
+    fake: Any = _FakeOpener(_FakeResponse(200, json.dumps({}).encode()))
     cli_strategy._post_strategy("http://dm.local/a", {}, 5.0, opener=fake)
     cli_strategy._get_strategy("http://dm.local/a", 5.0, opener=fake)
     for sent in fake.requests:
@@ -93,7 +94,7 @@ def test_cli_data_manager_calls_carry_identity(
 
 
 def test_cli_post_json_adds_no_identity_by_default() -> None:
-    fake = _FakeOpener(_FakeResponse(200, b"{}"))
+    fake: Any = _FakeOpener(_FakeResponse(200, b"{}"))
     cli_strategy._post_json("http://cio.local/a", {}, 5.0, opener=fake)
     headers = {k.lower() for k in fake.requests[0]["headers"]}
     assert "x-petrosa-service" not in headers
