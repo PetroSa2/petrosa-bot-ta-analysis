@@ -7,6 +7,8 @@ from typing import Any
 
 import httpx
 
+from ta_bot.services.data_manager_identity import data_manager_headers
+
 logger = logging.getLogger(__name__)
 
 
@@ -15,7 +17,9 @@ class DataManagerLifecycleStore:
 
     def __init__(self, base_url: str | None, timeout: float = 5.0) -> None:
         self._base_url = (base_url or "").rstrip("/")
-        self._client = httpx.AsyncClient(timeout=timeout)
+        self._client = httpx.AsyncClient(
+            timeout=timeout, headers=data_manager_headers()
+        )
 
     async def close(self) -> None:
         """Close the underlying HTTP client."""

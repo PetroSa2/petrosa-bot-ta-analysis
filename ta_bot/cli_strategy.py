@@ -44,6 +44,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from ta_bot.services.data_manager_identity import data_manager_headers
+
 DEFAULT_DATA_MANAGER_URL = os.environ.get(
     "DATA_MANAGER_URL", "http://petrosa-data-manager:8000"
 )
@@ -289,6 +291,7 @@ def _post_json(
     payload: dict[str, Any],
     timeout: float,
     opener: urllib.request.OpenerDirector | None = None,
+    extra_headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """POST ``payload`` as JSON and return the decoded response body.
 
@@ -301,7 +304,11 @@ def _post_json(
         url,
         data=body,
         method="POST",
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            **(extra_headers or {}),
+        },
     )
     op = opener or urllib.request.build_opener()
     with op.open(req, timeout=timeout) as resp:
@@ -324,7 +331,9 @@ def _post_strategy(
     timeout: float,
     opener: urllib.request.OpenerDirector | None = None,
 ) -> dict[str, Any]:
-    return _post_json(url, payload, timeout, opener=opener)
+    return _post_json(
+        url, payload, timeout, opener=opener, extra_headers=data_manager_headers()
+    )
 
 
 def run_submit(args: argparse.Namespace) -> int:
@@ -370,7 +379,7 @@ def _get_strategy(
     req = urllib.request.Request(
         url,
         method="GET",
-        headers={"Accept": "application/json"},
+        headers={"Accept": "application/json", **data_manager_headers()},
     )
     op = opener or urllib.request.build_opener()
     with op.open(req, timeout=timeout) as resp:
@@ -635,7 +644,9 @@ def run_persist_characterization(args: argparse.Namespace) -> int:
 
     url = args.data_manager_url.rstrip("/") + CHARACTERIZATIONS_PATH
     try:
-        result = _post_json(url, payload, args.timeout)
+        result = _post_json(
+            url, payload, args.timeout, extra_headers=data_manager_headers()
+        )
     except urllib.error.HTTPError as e:
         try:
             err_text = e.read().decode("utf-8", errors="replace")
