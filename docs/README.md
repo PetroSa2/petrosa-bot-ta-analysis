@@ -23,5 +23,5 @@ full Petrosa ecosystem.
 
 Most relevant for this service:
 
-- [Realtime pipeline](https://github.com/PetroSa2/petrosa/blob/main/docs/flows/realtime-pipeline.md)
+- [Batch pipeline](https://github.com/PetroSa2/petrosa/blob/main/docs/flows/batch-pipeline.md)
 - [API contracts](https://github.com/PetroSa2/petrosa/blob/main/docs/contracts/api-contracts.md)
