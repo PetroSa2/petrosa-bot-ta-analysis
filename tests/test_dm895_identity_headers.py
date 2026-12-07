@@ -98,3 +98,62 @@ def test_cli_post_json_adds_no_identity_by_default() -> None:
     cli_strategy._post_json("http://cio.local/a", {}, 5.0, opener=fake)
     headers = {k.lower() for k in fake.requests[0]["headers"]}
     assert "x-petrosa-service" not in headers
+
+
+def _run_cli(monkeypatch: pytest.MonkeyPatch, argv: list[str], body: bytes) -> Any:
+    fake: Any = _FakeOpener(_FakeResponse(201, body))
+    monkeypatch.setattr(
+        cli_strategy.urllib.request, "build_opener", lambda *a, **kw: fake
+    )
+    assert cli_strategy.main(argv) == 0
+    assert len(fake.requests) == 1
+    return {k.lower(): v for k, v in fake.requests[0]["headers"].items()}
+
+
+@pytest.mark.parametrize("token", [None, "tok-123"])
+def test_persist_characterization_carries_identity(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, token: str | None
+) -> None:
+    from tests.test_cli_strategy import _write_artifact
+
+    if token:
+        monkeypatch.setenv("DM_SERVICE_TOKEN", token)
+    headers = _run_cli(
+        monkeypatch,
+        [
+            "persist-characterization",
+            "--artifact-file",
+            str(_write_artifact(tmp_path)),
+            "--strategy-version",
+            "v1",
+            "--data-manager-url",
+            "http://dm.local",
+        ],
+        b"{}",
+    )
+    assert headers["x-petrosa-service"] == "svc-test"
+    assert ("authorization" in headers) == bool(token)
+
+
+def test_register_with_cio_carries_no_data_manager_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DM_SERVICE_TOKEN", "tok-123")
+    headers = _run_cli(
+        monkeypatch,
+        [
+            "register-with-cio",
+            "--strategy-id",
+            "momentum-v3",
+            "--position-size-usd",
+            "5000",
+            "--leverage",
+            "3",
+            "--cio-url",
+            "http://cio.local",
+        ],
+        b"{}",
+    )
+    assert "x-petrosa-service" not in headers
+    assert "authorization" not in headers
+    assert "tok-123" not in " ".join(headers.values())
