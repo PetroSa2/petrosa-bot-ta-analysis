@@ -20,23 +20,13 @@ RUN apt-get update && apt-get install -y \
     git \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy requirements first for better caching
-COPY requirements.txt .
-COPY requirements-dev.txt .
-
-# Install Python dependencies
-RUN pip install --no-cache-dir -r requirements.txt
-
-# Install OpenTelemetry auto-instrumentation
-# This enables automatic instrumentation of Python applications
-# The opentelemetry-instrument command will be available for use
-RUN pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-grpc \
-    opentelemetry-instrumentation-requests \
-    opentelemetry-instrumentation-logging \
-    opentelemetry-instrumentation-urllib3 \
-    opentelemetry-instrumentation-aiohttp-client \
-    opentelemetry-instrumentation-fastapi \
-    && opentelemetry-bootstrap --action=install
+# uv installs the locked runtime dependencies (petrosa_k8s#1646)
+COPY --from=ghcr.io/astral-sh/uv:0.11.24 /uv /bin/uv
+COPY pyproject.toml uv.lock ./
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv PATH=/opt/venv/bin:$PATH
+# Install exactly what uv.lock pins; the OpenTelemetry instrumentations that
+# opentelemetry-bootstrap used to add here are part of the lock.
+RUN uv sync --locked --no-dev --no-install-project
 
 # Copy application code
 COPY ta_bot/ ./ta_bot/

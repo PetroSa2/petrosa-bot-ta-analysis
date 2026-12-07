@@ -101,6 +101,7 @@ repos:
       - id: check-ast
       - id: check-added-large-files
         args: [--maxkb=500]
+        exclude: ^uv\.lock$  # generated lock file (petrosa_k8s#1646)
       - id: check-merge-conflict
       - id: debug-statements
 

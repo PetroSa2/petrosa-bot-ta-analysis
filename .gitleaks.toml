@@ -53,6 +53,7 @@ keywords = ["KUBE_TOKEN", "K8S_TOKEN"]
 [allowlist]
 description = "Allowlisted files and patterns"
 paths = [
+    '''^uv\.lock$''',
     '''\.backup$''',
     '''\.md$''',
     '''\.example$''',
