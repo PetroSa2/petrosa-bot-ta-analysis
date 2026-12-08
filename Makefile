@@ -16,6 +16,7 @@ PIP := $(PYTHON) -m pip
 PYTEST := $(PYTHON) -m pytest
 IMAGE_NAME := petrosa-bot-ta-analysis
 NAMESPACE := petrosa
+COVERAGE_THRESHOLD := 40
 
 .PHONY: help setup validate-python install-dev lint format type-check test test-coverage test-quality security build container deploy k8s-status k8s-logs k8s-clean pipeline clean
 
@@ -63,7 +64,7 @@ test: validate-python ## Run unit tests
 
 test-coverage: validate-python ## Run tests with coverage reporting
 	@echo "📊 Running tests with coverage..."
-	$(PYTEST) --cov=ta_bot --cov-report=term-missing --cov-report=xml tests/
+	$(PYTEST) --cov=ta_bot --cov-report=term-missing --cov-report=xml --cov-fail-under=$(COVERAGE_THRESHOLD) tests/
 
 test-quality: validate-python ## Run test quality check (assertions check)
 	@echo "🔍 Checking test quality..."
