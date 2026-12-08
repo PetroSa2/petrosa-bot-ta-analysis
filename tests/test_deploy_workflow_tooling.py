@@ -95,6 +95,7 @@ def test_changed_file_table() -> None:
         ["scripts/run.sh"],  # COPY scripts/ is part of the image
         ["VERSION"],
         ["requirements.txt"],
+        ["uv.lock"],
         ["requirements-dev.txt"],
         ["Dockerfile"],
         ["Makefile"],
@@ -131,7 +132,7 @@ def test_every_dockerfile_copy_input_still_starts_the_workflow() -> None:
             continue
         args = [p for p in parts[1:] if not p.startswith("--")]
         sources.extend(args[:-1])
-    assert {"requirements.txt", "ta_bot/", "scripts/"} <= set(sources)
+    assert {"pyproject.toml", "uv.lock", "ta_bot/", "scripts/"} <= set(sources)
     # `tests/` is copied into the image but is the one source the policy ignores.
     for src in sources:
         probe = src + "x.py" if src.endswith("/") else src
