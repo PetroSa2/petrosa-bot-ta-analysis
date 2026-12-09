@@ -3417,7 +3417,7 @@ wheels = [
 [[package]]
 name = "petrosa-bot-ta-analysis"
 version = "1.0.0"
-source = { virtual = "." }
+source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
     { name = "fastapi" },
