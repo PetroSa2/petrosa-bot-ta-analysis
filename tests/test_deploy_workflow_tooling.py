@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,12 +78,11 @@ def test_a_run_that_starts_still_releases_builds_and_deploys_everything() -> Non
     )
 
 
-def test_cancelling_concurrency_is_kept_and_depends_on_the_trigger_filter() -> None:
-    """With cancel-in-progress a started run cancels the one in flight. A docs-only run that
-    started and skipped its jobs would cancel a code deploy and ship nothing; the filter keeps
-    such pushes from starting a run at all."""
+def test_started_release_is_never_cancelled_and_the_trigger_filter_stays() -> None:
+    """A started release run is never cancelled by a newer push (shared-workflows#39); the
+    filter still keeps docs-only pushes from starting a run at all."""
     deploy = _deploy()
-    assert deploy["concurrency"]["cancel-in-progress"] is True
+    assert deploy["concurrency"]["cancel-in-progress"] is False
     assert deploy["concurrency"]["group"] == "deploy-${{ github.ref }}"
     assert "paths-ignore" in _triggers()["push"]
     assert "detect-changes" not in deploy["jobs"]
@@ -139,3 +139,50 @@ def test_every_dockerfile_copy_input_still_starts_the_workflow() -> None:
         assert _push_starts_workflow([probe]) == (src != "tests/"), src
     for path in ("Dockerfile", "requirements.txt", "VERSION"):
         assert _push_starts_workflow([path]), path
+
+
+@pytest.mark.parametrize(
+    ("workflow", "version_ref"),
+    [
+        ("deploy.yml", "${{ steps.version.outputs.version }}"),
+        ("manual-deploy.yml", "${{ steps.bump_version.outputs.new_version }}"),
+    ],
+)
+def test_every_image_push_is_followed_by_the_guard_step(
+    workflow: str, version_ref: str
+) -> None:
+    """Every pushed image gets only a candidate tag, and the guard promotes the version tag (shared-workflows#39)."""
+    import yaml
+
+    root = next(
+        p
+        for p in Path(__file__).resolve().parents
+        if (p / ".github" / "workflows" / workflow).exists()
+    )
+    deploy = yaml.safe_load((root / ".github" / "workflows" / workflow).read_text())
+    assert deploy.get("concurrency", {}).get("cancel-in-progress") is not True
+    pins = "PetroSa2/petrosa-shared-workflows/.github/actions/guard-image-tag@"
+    pushes = 0
+    for job in deploy["jobs"].values():
+        steps = job.get("steps", [])
+        for index, step in enumerate(steps):
+            if "docker/build-push-action" not in step.get("uses", ""):
+                continue
+            if step["with"].get("push") is not True:
+                continue
+            pushes += 1
+            tags = str(step["with"]["tags"])
+            assert "candidate-${{ github.run_id }}-${{ github.run_attempt }}" in tags
+            assert "steps.version.outputs.version" not in tags
+            assert "steps.bump_version.outputs.new_version" not in tags
+            assert "steps.meta.outputs.tags" not in tags
+            assert ":latest" not in tags
+            guard = steps[index + 1]
+            assert guard["uses"].startswith(pins)
+            assert len(guard["uses"].split("@")[1]) == 40
+            assert guard["with"]["target-tag"] == version_ref
+            assert guard["with"]["candidate-tag"].startswith("candidate-")
+            assert "if" not in guard
+            assert "continue-on-error" not in guard
+            assert job["concurrency"]["cancel-in-progress"] is False
+    assert pushes >= 1
