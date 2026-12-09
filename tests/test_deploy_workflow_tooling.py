@@ -141,7 +141,7 @@ def test_every_dockerfile_copy_input_still_starts_the_workflow() -> None:
         assert _push_starts_workflow([path]), path
 
 
-def test_every_image_push_is_followed_by_the_guard_step():
+def test_every_image_push_is_followed_by_the_guard_step() -> None:
     """Every pushed image gets only a candidate tag, and the guard promotes the version tag (shared-workflows#39)."""
     import yaml
 
@@ -165,6 +165,7 @@ def test_every_image_push_is_followed_by_the_guard_step():
             assert "candidate-${{ github.run_id }}-${{ github.run_attempt }}" in tags
             assert "steps.version.outputs.version" not in tags
             assert "steps.meta.outputs.tags" not in tags
+            assert ":latest" not in tags
             guard = steps[index + 1]
             assert guard["uses"].startswith(pins)
             assert len(guard["uses"].split("@")[1]) == 40
