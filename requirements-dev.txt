@@ -17,12 +17,10 @@ ipdb==0.13.13
 
 # Development Tools
 ipython==8.18.1
-jupyter==1.0.0
 
 # Performance Testing
 locust==2.17.0
 mypy==1.15.0
-notebook==7.6.3
 
 # Debugging
 
