@@ -141,7 +141,7 @@ async def main():
         config_routes.set_config_manager(strategy_config_manager)
         logger.info("Strategy configuration manager registered with API routes")
 
-        # Try to load runtime configuration, fallback to startup config
+        # Try to load runtime configuration, fallback to startup symbols and timeframes
         runtime_config = await app_config_manager.get_config()
         if runtime_config.get("version", 0) > 0:
             logger.info(
@@ -155,30 +155,13 @@ async def main():
                 "candle_periods", [t.strip() for t in config.candle_periods]
             )
         else:
-            logger.info("No runtime configuration found, using startup defaults")
-            # Use startup config
+            # Do not save the startup config: Data Manager gives the same answer for a
+            # failed read and for an empty store, so a save could replace the stored list.
+            logger.warning(
+                "No runtime configuration read, no strategy runs until one is"
+            )
             supported_symbols = [s.strip() for s in config.symbols]
             supported_timeframes = [t.strip() for t in config.candle_periods]
-
-            # Optionally persist startup config as initial runtime config
-            initial_config = {
-                "enabled_strategies": config.enabled_strategies,
-                "symbols": supported_symbols,
-                "candle_periods": supported_timeframes,
-                "min_confidence": config.min_confidence,
-                "max_confidence": config.max_confidence,
-                "max_positions": config.max_positions,
-                "position_sizes": config.position_sizes,
-            }
-            success, _, errors = await app_config_manager.set_config(
-                config=initial_config,
-                changed_by="system_startup",
-                reason="Initial configuration from environment variables",
-            )
-            if success:
-                logger.info("Persisted startup configuration to database")
-            else:
-                logger.warning(f"Failed to persist startup configuration: {errors}")
 
         # Initialize publisher with both REST API and NATS capabilities
         publisher = SignalPublisher(
