@@ -258,7 +258,7 @@ pandas==3.1.2
     #   petrosa-bot-ta-analysis
 pandas-ta-classic @ git+https://github.com/xgboosted/pandas-ta-classic.git@9e92da34441f58c248f2d0e1df77a0df7969b56e
     # via petrosa-bot-ta-analysis
-petrosa-otel==1.2.1
+petrosa-otel==1.2.2
     # via petrosa-bot-ta-analysis
 prometheus-client==0.26.0
     # via petrosa-bot-ta-analysis
