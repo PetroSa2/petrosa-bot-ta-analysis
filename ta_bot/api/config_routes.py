@@ -34,6 +34,7 @@ from ta_bot.api.response_models import (
 )
 from ta_bot.services.app_config_manager import AppConfigManager
 from ta_bot.services.config_manager import StrategyConfigManager
+from ta_bot.services.data_manager_config_client import ConfigNotSavedError
 from ta_bot.services.lifecycle_manager import (
     LifecycleTransitionError,
     StrategyLifecycleManager,
@@ -85,6 +86,13 @@ def _config_unavailable() -> APIResponse:
             "code": "CONFIG_UNAVAILABLE",
             "message": "The stored application configuration could not be read; try again",
         },
+    )
+
+
+def _config_not_saved(error: ConfigNotSavedError) -> APIResponse:
+    """Not a VALIDATION_ERROR: petrosa-cio holds back its next try for 300 s on that code."""
+    return APIResponse(
+        success=False, error={"code": "CONFIG_UNAVAILABLE", "message": str(error)}
     )
 
 
@@ -513,6 +521,9 @@ async def get_symbol_config(
 
     **Validation**: Parameters are validated against the schema. Invalid values will be rejected.
 
+    **Save not confirmed**: the answer is `success: false` with error code `CONFIG_UNAVAILABLE`;
+    the change may still have been stored.
+
     **Audit Trail**: All changes are logged with who/what/when/why for tracking.
 
     **Example Request**:
@@ -612,6 +623,8 @@ async def update_global_config(
                 "changes_applied": True,
             },
         )
+    except ConfigNotSavedError as e:
+        return _config_not_saved(e)
     except Exception as e:
         logger.error(f"Error updating config for {strategy_id}: {e}")
         return APIResponse(
@@ -709,6 +722,8 @@ async def update_symbol_config(
                 "changes_applied": True,
             },
         )
+    except ConfigNotSavedError as e:
+        return _config_not_saved(e)
     except Exception as e:
         logger.error(f"Error updating config for {strategy_id}/{symbol}: {e}")
         return APIResponse(
@@ -1272,7 +1287,8 @@ async def get_application_config():
     give `enabled_strategies`, `symbols` and `candle_periods`.
 
     When the stored configuration cannot be read, the answer is `success: false` with error
-    code `CONFIG_UNAVAILABLE` and nothing is saved.
+    code `CONFIG_UNAVAILABLE` and nothing is saved. The same code is the answer when the save is
+    not confirmed; the change may then still have been stored.
 
     **Validation Rules**:
     - enabled_strategies: Must be non-empty list of valid strategy IDs
@@ -1408,6 +1424,8 @@ async def update_application_config(request: AppConfigUpdateRequest):
                 "changes_applied": True,
             },
         )
+    except ConfigNotSavedError as e:
+        return _config_not_saved(e)
     except Exception as e:
         logger.error(f"Error updating application config: {e}")
         return APIResponse(

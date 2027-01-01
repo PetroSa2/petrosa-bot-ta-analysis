@@ -16,6 +16,16 @@ from .data_manager_identity import data_manager_headers
 logger = logging.getLogger(__name__)
 
 
+class ConfigNotSavedError(Exception):
+    """A valid config was sent to be saved, and Data Manager did not confirm the save."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The configuration is valid but the save was not confirmed; it may still "
+            "have been stored. Try again"
+        )
+
+
 class DataManagerConfigClient:
     """
     Client for interacting with the Data Manager Configuration API.

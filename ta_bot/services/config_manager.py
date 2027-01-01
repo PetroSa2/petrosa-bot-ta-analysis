@@ -25,6 +25,7 @@ from typing import Any
 from petrosa_otel import get_meter
 
 from ta_bot.models.strategy_config import StrategyConfig, StrategyConfigAudit
+from ta_bot.services.data_manager_config_client import ConfigNotSavedError
 from ta_bot.services.strategy_config_store import DataManagerStrategyConfigStore
 from ta_bot.strategies.defaults import (
     get_strategy_defaults,
@@ -227,7 +228,10 @@ class StrategyConfigManager:
             validate_only: If True, only validate without saving
 
         Returns:
-            Tuple of (success, config, errors)
+            Tuple of (success, config, errors); errors are validation errors only
+
+        Raises:
+            ConfigNotSavedError: The values are valid but the save was not confirmed
         """
         # Validate parameters
         is_valid, errors = validate_parameters(strategy_id, parameters)
@@ -264,7 +268,7 @@ class StrategyConfigManager:
                 logger.error(f"Failed to write config through data-manager: {e}")
 
         if not success_store:
-            return False, None, ["Failed to persist configuration to any database"]
+            raise ConfigNotSavedError
 
         # Create audit record
         action = "UPDATE" if old_parameters else "CREATE"
