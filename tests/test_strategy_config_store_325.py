@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from ta_bot.services.config_manager import StrategyConfigManager
+from ta_bot.services.data_manager_config_client import ConfigReadError
 from ta_bot.services.strategy_config_store import DataManagerStrategyConfigStore
 
 
@@ -64,12 +65,13 @@ async def test_writes_delete_and_rollback_use_gateway(client):
 
 
 @pytest.mark.asyncio
-async def test_gateway_outage_returns_default(client):
-    client.get_strategy_config_record.side_effect = ConnectionError("offline")
+async def test_gateway_outage_is_not_an_empty_store(client):
+    client.get_strategy_config_record.side_effect = ConfigReadError()
     store = DataManagerStrategyConfigStore(client)
     store._connected = True
     manager = StrategyConfigManager(store=store)
 
     result = await manager.get_config("momentum_pulse", "BTCUSDT")
 
-    assert result["source"] == "default"
+    assert result["source"] == "unavailable"
+    client.set_strategy_config.assert_not_awaited()

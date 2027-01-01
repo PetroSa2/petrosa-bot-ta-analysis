@@ -26,6 +26,13 @@ class ConfigNotSavedError(Exception):
         )
 
 
+class ConfigReadError(Exception):
+    """A stored config could not be read, so what it holds is unknown."""
+
+    def __init__(self) -> None:
+        super().__init__("The stored configuration could not be read; try again")
+
+
 class DataManagerConfigClient:
     """
     Client for interacting with the Data Manager Configuration API.
@@ -249,10 +256,11 @@ class DataManagerConfigClient:
     async def get_strategy_config_record(
         self, strategy_id: str, symbol: str | None = None, side: str | None = None
     ) -> dict[str, Any] | None:
-        """Fetch a strategy record, preserving a missing record as ``None``."""
-        if not self._session:
-            await self.connect()
+        """Fetch a strategy record; ``None`` only when Data Manager answers 404.
 
+        Raises:
+            ConfigReadError: any other answer than 200, a timeout or a connection error.
+        """
         url = f"{self.base_url}/api/v1/config/strategies/{strategy_id}"
         query = []
         if symbol:
@@ -263,17 +271,19 @@ class DataManagerConfigClient:
             url += "?" + "&".join(query)
 
         try:
+            if not self._session:
+                await self.connect()
             async with self._session.get(
                 url, timeout=aiohttp.ClientTimeout(total=self.timeout)
             ) as response:
                 if response.status == 404:
                     return None
                 if response.status != 200:
-                    return None
+                    raise ConnectionError(f"status {response.status}")
                 return self._unwrap_envelope(await response.json())
         except Exception as e:
-            logger.error(f"Error fetching strategy config record: {e}")
-            return None
+            logger.error(f"Error fetching strategy config record: {e!r}")
+            raise ConfigReadError from e
 
     async def list_strategy_symbols(self, strategy_id: str) -> list[str]:
         """Fetch symbols with overrides for a strategy."""
