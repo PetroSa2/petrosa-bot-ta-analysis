@@ -1216,6 +1216,8 @@ async def validate_config(request: ConfigValidationRequest):
     - Source (data_manager)
     - When it was created/updated
 
+    The answer is read from Data Manager on every request, not from the bot's cache.
+
     When the stored configuration could not be read, or none is stored, the answer is
     `success: false` with error code `CONFIG_UNAVAILABLE`.
 
@@ -1238,7 +1240,7 @@ async def validate_config(request: ConfigValidationRequest):
         "created_at": "2025-10-17T10:00:00Z",
         "updated_at": "2025-10-21T14:00:00Z"
       },
-      "metadata": {"cache_hit": true}
+      "metadata": {"cache_hit": false}
     }
     ```
     """,
@@ -1248,7 +1250,7 @@ async def get_application_config():
     """Get current application configuration."""
     try:
         manager = get_app_config_manager()
-        config = await manager.get_config()
+        config = await manager.get_config(fresh=True)
         if config.get("source") != "data_manager":
             return _config_unavailable()
 
@@ -1337,7 +1339,7 @@ async def update_application_config(request: AppConfigUpdateRequest):
         manager = get_app_config_manager()
 
         # Get current config to merge with updates
-        current_config = await manager.get_config()
+        current_config = await manager.get_config(fresh=True)
         if current_config.get("source") == "last_good":
             return _config_unavailable()
 
