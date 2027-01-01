@@ -24,7 +24,10 @@ from typing import Any
 from ta_bot.config import missing_actionable_strategies
 from ta_bot.models.app_config import AppConfig, AppConfigAudit
 from ta_bot.services.app_config_validator import validate_app_config
-from ta_bot.services.data_manager_config_client import DataManagerConfigClient
+from ta_bot.services.data_manager_config_client import (
+    ConfigNotSavedError,
+    DataManagerConfigClient,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -241,7 +244,10 @@ class AppConfigManager:
             validate_only: If True, only validate without saving
 
         Returns:
-            Tuple of (success, config, errors)
+            Tuple of (success, config, errors); errors are validation errors only
+
+        Raises:
+            ConfigNotSavedError: The values are valid but the save was not confirmed
         """
         # Validate configuration
         is_valid, errors = validate_app_config(config)
@@ -292,7 +298,7 @@ class AppConfigManager:
             logger.warning("Data Manager unavailable; configuration was not persisted")
 
         if not success:
-            return False, None, ["Failed to persist configuration to any service"]
+            raise ConfigNotSavedError
 
         # Create audit record
         new_version = existing.get("version", 0) + 1
@@ -489,13 +495,14 @@ class AppConfigManager:
             or f"Rollback to {'version ' + str(target_version) if target_version is not None else ('ID ' + rollback_id if rollback_id else 'previous')}"
         )
 
-        success, config, errors = await self.set_config(
-            config=config_to_restore,
-            changed_by=changed_by,
-            reason=rollback_reason,
-        )
-
-        return success, config, errors
+        try:
+            return await self.set_config(
+                config=config_to_restore,
+                changed_by=changed_by,
+                reason=rollback_reason,
+            )
+        except ConfigNotSavedError as e:
+            return False, None, [str(e)]
 
     async def get_audit_trail(self, limit: int = 100) -> list:
         """
