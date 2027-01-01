@@ -25,7 +25,10 @@ from typing import Any
 from petrosa_otel import get_meter
 
 from ta_bot.models.strategy_config import StrategyConfig, StrategyConfigAudit
-from ta_bot.services.data_manager_config_client import ConfigNotSavedError
+from ta_bot.services.data_manager_config_client import (
+    ConfigNotSavedError,
+    ConfigReadError,
+)
 from ta_bot.services.strategy_config_store import DataManagerStrategyConfigStore
 from ta_bot.strategies.defaults import (
     get_strategy_defaults,
@@ -45,7 +48,7 @@ class StrategyConfigManager:
     1. Cache (if not expired)
     2. Data-manager symbol-specific config
     3. Data-manager global config
-    4. Hardcoded defaults (auto-persisted through data-manager)
+    4. Hardcoded defaults (served, never saved)
     """
 
     def __init__(
@@ -65,6 +68,9 @@ class StrategyConfigManager:
 
         # Cache: key = f"{strategy_id}:{symbol or 'global'}", value = (config, timestamp)
         self._cache: dict[str, tuple[dict[str, Any], float]] = {}
+
+        # Newest config read from, or accepted by, Data Manager; used when a read fails
+        self._last_good: dict[str, dict[str, Any]] = {}
 
         # Background tasks
         self._cache_refresh_task: asyncio.Task | None = None
@@ -116,7 +122,10 @@ class StrategyConfigManager:
         1. Check cache
         2. Data Manager symbol-specific (if symbol provided)
         3. Data Manager global
-        4. Hardcoded defaults (auto-persist through Data Manager)
+        4. Hardcoded defaults, when nothing is stored (never saved)
+
+        When a read fails, the last good config stays in force (source "last_good").
+        Without one the source is "unavailable" and the parameters are empty.
 
         Args:
             strategy_id: Strategy identifier
@@ -139,69 +148,61 @@ class StrategyConfigManager:
             cached["load_time_ms"] = (time.time() - start_time) * 1000
             return cached
 
-        # Try data-manager symbol-specific
-        if symbol and self.store.is_connected:
+        try:
+            result = await self._read_config(strategy_id, symbol)
+            self._last_good[cache_key] = result.copy()
+        except ConfigReadError:
+            if last_good := self._last_good.get(cache_key):
+                logger.warning(
+                    "Configuration of %s could not be read, keeping version %s",
+                    cache_key,
+                    last_good["version"],
+                )
+                result = {**last_good, "source": "last_good"}
+            else:
+                logger.error("Configuration of %s was never read", cache_key)
+                result = {
+                    "parameters": {},
+                    "version": 0,
+                    "source": "unavailable",
+                    "is_override": False,
+                }
+
+        self._set_cache(cache_key, result)
+        result["cache_hit"] = False
+        result["load_time_ms"] = (time.time() - start_time) * 1000
+        return result
+
+    async def _read_config(
+        self, strategy_id: str, symbol: str | None
+    ) -> dict[str, Any]:
+        """Read through Data Manager; the built-in defaults when nothing is stored.
+
+        Raises:
+            ConfigReadError: a read failed, so a stored config may exist.
+        """
+        if not self.store.is_connected:
+            raise ConfigReadError
+
+        if symbol:
             config_doc = await self.store.get_symbol_config(strategy_id, symbol)
             if config_doc:
-                result = self._doc_to_config_result(config_doc, "data_manager", True)
-                self._set_cache(cache_key, result)
-                result["cache_hit"] = False
-                result["load_time_ms"] = (time.time() - start_time) * 1000
-                return result
+                return self._doc_to_config_result(config_doc, "data_manager", True)
 
-        # Try data-manager global
-        if self.store.is_connected:
-            config_doc = await self.store.get_global_config(strategy_id)
-            if config_doc:
-                result = self._doc_to_config_result(config_doc, "data_manager", False)
-                self._set_cache(cache_key, result)
-                result["cache_hit"] = False
-                result["load_time_ms"] = (time.time() - start_time) * 1000
-                return result
+        config_doc = await self.store.get_global_config(strategy_id)
+        if config_doc:
+            return self._doc_to_config_result(config_doc, "data_manager", False)
 
-        # Fall back to hardcoded defaults and auto-persist
         defaults = get_strategy_defaults(strategy_id)
-        if defaults:
-            # Auto-persist defaults through data-manager (best effort)
-            if self.store.is_connected:
-                try:
-                    await self.store.upsert_global_config(
-                        strategy_id,
-                        defaults,
-                        {
-                            "created_by": "system_default",
-                            "auto_persisted": True,
-                            "persisted_at": datetime.now(UTC).isoformat(),
-                        },
-                    )
-                    logger.info(f"Auto-persisted default config for {strategy_id}")
-                except Exception as e:
-                    logger.warning(
-                        f"Failed to auto-persist defaults for {strategy_id}: {e}"
-                    )
-
-            result = {
-                "parameters": defaults,
-                "version": 1,
-                "source": "default",
-                "is_override": False,
-                "created_at": datetime.now(UTC).isoformat(),
-                "updated_at": datetime.now(UTC).isoformat(),
-                "cache_hit": False,
-                "load_time_ms": (time.time() - start_time) * 1000,
-            }
-            self._set_cache(cache_key, result)
-            return result
-
-        # No config found anywhere
-        logger.warning(f"No configuration found for strategy: {strategy_id}")
+        if not defaults:
+            logger.warning(f"No configuration found for strategy: {strategy_id}")
         return {
-            "parameters": {},
+            "parameters": defaults,
             "version": 0,
-            "source": "none",
+            "source": "default" if defaults else "none",
             "is_override": False,
-            "cache_hit": False,
-            "load_time_ms": (time.time() - start_time) * 1000,
+            "created_at": datetime.now(UTC).isoformat(),
+            "updated_at": datetime.now(UTC).isoformat(),
         }
 
     async def set_config(
@@ -232,6 +233,7 @@ class StrategyConfigManager:
 
         Raises:
             ConfigNotSavedError: The values are valid but the save was not confirmed
+            ConfigReadError: The stored config could not be read; nothing was sent
         """
         # Validate parameters
         is_valid, errors = validate_parameters(strategy_id, parameters)
@@ -243,6 +245,8 @@ class StrategyConfigManager:
 
         # Get existing config for audit trail
         existing = await self.get_config(strategy_id, symbol)
+        if existing["source"] in ("last_good", "unavailable"):
+            raise ConfigReadError
         old_parameters = existing.get("parameters", {})
 
         metadata = {
@@ -292,6 +296,11 @@ class StrategyConfigManager:
         # Invalidate cache
         cache_key = self._make_cache_key(strategy_id, symbol)
         self._invalidate_cache(cache_key)
+        self._last_good[cache_key] = self._doc_to_config_result(
+            {"parameters": parameters, "version": existing.get("version", 0) + 1},
+            "data_manager",
+            symbol is not None,
+        )
 
         # Build response config
         config = StrategyConfig(
@@ -353,8 +362,17 @@ class StrategyConfigManager:
                     # Invalidate cache
                     cache_key = self._make_cache_key(strategy_id, symbol)
                     self._invalidate_cache(cache_key)
+                    self._last_good.pop(cache_key, None)
                     # Get the new config
                     result = await self.get_config(strategy_id, symbol)
+                    if result["source"] == "unavailable":
+                        return (
+                            False,
+                            None,
+                            [
+                                "Rolled back, but the new configuration could not be read"
+                            ],
+                        )
                     config = StrategyConfig(
                         strategy_id=strategy_id,
                         symbol=symbol,
@@ -429,6 +447,7 @@ class StrategyConfigManager:
         # Invalidate cache
         cache_key = self._make_cache_key(strategy_id, symbol)
         self._invalidate_cache(cache_key)
+        self._last_good.pop(cache_key, None)
 
         logger.info(
             f"Configuration deleted: {strategy_id}" + (f"/{symbol}" if symbol else "")
@@ -509,8 +528,11 @@ class StrategyConfigManager:
             # Check if has global config
             has_global = False
             if self.store.is_connected:
-                config = await self.store.get_global_config(strategy_id)
-                has_global = config is not None
+                try:
+                    config = await self.store.get_global_config(strategy_id)
+                    has_global = config is not None
+                except ConfigReadError:
+                    has_global = False
 
             # Get symbol overrides
             symbol_overrides = []

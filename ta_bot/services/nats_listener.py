@@ -334,7 +334,7 @@ class NATSListener:
         when that runtime filter is None — every strategy `SignalEngine` knows
         about), calls the async `StrategyConfigManager.get_config(strategy_id,
         symbol)`, which implements the full resolution order: symbol override ->
-        global override -> `defaults.py` -> auto-persisted default. Results are
+        global override -> `defaults.py` (never saved). Results are
         collected into a plain dict and handed to `SignalEngine.analyze_candles`,
         which never performs I/O itself.
 

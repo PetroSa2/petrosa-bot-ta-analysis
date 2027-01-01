@@ -34,7 +34,10 @@ from ta_bot.api.response_models import (
 )
 from ta_bot.services.app_config_manager import AppConfigManager
 from ta_bot.services.config_manager import StrategyConfigManager
-from ta_bot.services.data_manager_config_client import ConfigNotSavedError
+from ta_bot.services.data_manager_config_client import (
+    ConfigNotSavedError,
+    ConfigReadError,
+)
 from ta_bot.services.lifecycle_manager import (
     LifecycleTransitionError,
     StrategyLifecycleManager,
@@ -84,12 +87,12 @@ def _config_unavailable() -> APIResponse:
         success=False,
         error={
             "code": "CONFIG_UNAVAILABLE",
-            "message": "The stored application configuration could not be read; try again",
+            "message": str(ConfigReadError()),
         },
     )
 
 
-def _config_not_saved(error: ConfigNotSavedError) -> APIResponse:
+def _config_not_saved(error: ConfigNotSavedError | ConfigReadError) -> APIResponse:
     """Not a VALIDATION_ERROR: petrosa-cio holds back its next try for 300 s on that code."""
     return APIResponse(
         success=False, error={"code": "CONFIG_UNAVAILABLE", "message": str(error)}
@@ -397,6 +400,9 @@ async def get_strategy_defaults_endpoint(
     ```
 
     **Note**: If source is "default", no custom configuration exists yet.
+
+    When the stored configuration could not be read, the answer is `success: false` with error code
+    `CONFIG_UNAVAILABLE`.
     """,
     tags=["configuration"],
 )
@@ -407,6 +413,8 @@ async def get_global_config(
     try:
         manager = get_config_manager()
         config = await manager.get_config(strategy_id, symbol=None)
+        if config["source"] in ("last_good", "unavailable"):
+            return _config_unavailable()
 
         response_data = ConfigResponse(
             strategy_id=strategy_id,
@@ -479,6 +487,8 @@ async def get_symbol_config(
     try:
         manager = get_config_manager()
         config = await manager.get_config(strategy_id, symbol=symbol)
+        if config["source"] in ("last_good", "unavailable"):
+            return _config_unavailable()
 
         response_data = ConfigResponse(
             strategy_id=strategy_id,
@@ -522,7 +532,8 @@ async def get_symbol_config(
     **Validation**: Parameters are validated against the schema. Invalid values will be rejected.
 
     **Save not confirmed**: the answer is `success: false` with error code `CONFIG_UNAVAILABLE`;
-    the change may still have been stored.
+    the change may still have been stored. The code is the same when the stored configuration could
+    not be read; nothing is saved then.
 
     **Audit Trail**: All changes are logged with who/what/when/why for tracking.
 
@@ -623,7 +634,7 @@ async def update_global_config(
                 "changes_applied": True,
             },
         )
-    except ConfigNotSavedError as e:
+    except (ConfigNotSavedError, ConfigReadError) as e:
         return _config_not_saved(e)
     except Exception as e:
         logger.error(f"Error updating config for {strategy_id}: {e}")
@@ -722,7 +733,7 @@ async def update_symbol_config(
                 "changes_applied": True,
             },
         )
-    except ConfigNotSavedError as e:
+    except (ConfigNotSavedError, ConfigReadError) as e:
         return _config_not_saved(e)
     except Exception as e:
         logger.error(f"Error updating config for {strategy_id}/{symbol}: {e}")

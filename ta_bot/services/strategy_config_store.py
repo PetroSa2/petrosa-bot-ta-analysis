@@ -29,18 +29,12 @@ class DataManagerStrategyConfigStore:
         self._connected = False
 
     async def get_global_config(self, strategy_id: str) -> dict[str, Any] | None:
-        try:
-            return await self.client.get_strategy_config_record(strategy_id)
-        except Exception:
-            return None
+        return await self.client.get_strategy_config_record(strategy_id)
 
     async def get_symbol_config(
         self, strategy_id: str, symbol: str
     ) -> dict[str, Any] | None:
-        try:
-            return await self.client.get_strategy_config_record(strategy_id, symbol)
-        except Exception:
-            return None
+        return await self.client.get_strategy_config_record(strategy_id, symbol)
 
     async def upsert_global_config(
         self, strategy_id: str, parameters: dict[str, Any], metadata: dict[str, Any]
