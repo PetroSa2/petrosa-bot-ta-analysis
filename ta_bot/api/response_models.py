@@ -204,7 +204,7 @@ class ConfigResponse(BaseModel):
         ...,
         description=(
             "Source of this configuration: 'data_manager' or 'default' "
-            "(hardcoded defaults, auto-persisted on first use)"
+            "(hardcoded defaults, when nothing is stored)"
         ),
     )
     is_override: bool = Field(
