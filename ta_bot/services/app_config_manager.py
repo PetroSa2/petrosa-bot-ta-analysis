@@ -88,13 +88,17 @@ class AppConfigManager:
 
         logger.info("Application configuration manager stopped")
 
-    async def get_config(self) -> dict[str, Any]:
+    async def get_config(self, fresh: bool = False) -> dict[str, Any]:
         """
         Get application configuration.
 
         Checks the cache, then the Data Manager service. When that read gives no
         config, the last good config stays in force (source "last_good"). Without one,
         the defaults apply, and their empty strategy list runs no strategy.
+
+        Args:
+            fresh: Read Data Manager even when the cache is warm. Only a good read is
+                cached, and the strategy allowlist is not reported.
 
         Returns:
             Dictionary containing:
@@ -113,7 +117,7 @@ class AppConfigManager:
         start_time = time.time()
 
         # Check cache first
-        cached = self._get_from_cache()
+        cached = None if fresh else self._get_from_cache()
         if cached:
             cached["cache_hit"] = True
             cached["load_time_ms"] = (time.time() - start_time) * 1000
@@ -126,9 +130,10 @@ class AppConfigManager:
                 if config_doc and config_doc.get("version", 0) > 0:
                     result = self._doc_to_config_result(config_doc, "data_manager")
                     self._last_good = result.copy()
-                    await self._report_missing_actionable_strategies(
-                        result["enabled_strategies"]
-                    )
+                    if not fresh:
+                        await self._report_missing_actionable_strategies(
+                            result["enabled_strategies"]
+                        )
                     self._set_cache(result)
                     result["cache_hit"] = False
                     result["load_time_ms"] = (time.time() - start_time) * 1000
@@ -142,7 +147,8 @@ class AppConfigManager:
                 self._last_good["version"],
             )
             result = {**self._last_good, "source": "last_good"}
-            self._set_cache(result)
+            if not fresh:
+                self._set_cache(result)
             result["cache_hit"] = False
             result["load_time_ms"] = (time.time() - start_time) * 1000
             return result
@@ -169,7 +175,8 @@ class AppConfigManager:
         # Cache the fallback as well as successful database reads.  During an
         # upstream outage this prevents every analysis cycle from issuing the
         # same configuration request and hitting the rate limiter again.
-        self._set_cache(result)
+        if not fresh:
+            self._set_cache(result)
         return result
 
     async def _report_missing_actionable_strategies(
@@ -298,6 +305,8 @@ class AppConfigManager:
             logger.warning("Data Manager unavailable; configuration was not persisted")
 
         if not success:
+            # The save may have been stored, so the cached list may be out of date
+            self._invalidate_cache()
             raise ConfigNotSavedError
 
         # Create audit record
