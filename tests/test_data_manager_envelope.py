@@ -167,4 +167,4 @@ class TestAppConfigManagerWithEnvelope:
         ):
             result = await manager.get_config()
         assert result["source"] == "default"
-        assert "using defaults" in caplog.text
+        assert "no strategy runs until a read succeeds" in caplog.text

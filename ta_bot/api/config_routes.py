@@ -73,6 +73,21 @@ def set_app_config_manager(manager: AppConfigManager) -> None:
     _app_config_manager = manager
 
 
+def _config_unavailable() -> APIResponse:
+    """Refuse to serve or merge into a config that was not read from Data Manager.
+
+    Callers edit the strategy list they read and post it back, so an old or empty list
+    could overwrite the stored one.
+    """
+    return APIResponse(
+        success=False,
+        error={
+            "code": "CONFIG_UNAVAILABLE",
+            "message": "The stored application configuration could not be read; try again",
+        },
+    )
+
+
 def get_app_config_manager() -> AppConfigManager:
     """Get the global application config manager instance."""
     if _app_config_manager is None:
@@ -1172,8 +1187,11 @@ async def validate_config(request: ConfigValidationRequest):
     The response indicates:
     - Current configuration values
     - Configuration version (increments with each update)
-    - Source (data_manager or default)
+    - Source (data_manager)
     - When it was created/updated
+
+    When the stored configuration could not be read, or none is stored, the answer is
+    `success: false` with error code `CONFIG_UNAVAILABLE`.
 
     **Example Request**: `GET /api/v1/config/application`
 
@@ -1205,6 +1223,8 @@ async def get_application_config():
     try:
         manager = get_app_config_manager()
         config = await manager.get_config()
+        if config.get("source") != "data_manager":
+            return _config_unavailable()
 
         response_data = AppConfigResponse(
             enabled_strategies=config.get("enabled_strategies", []),
@@ -1248,6 +1268,12 @@ async def get_application_config():
     - Configuration is validated before saving
     - All changes are audited for tracking
 
+    **New install**: nothing is stored and no strategy runs until the first request, which must
+    give `enabled_strategies`, `symbols` and `candle_periods`.
+
+    When the stored configuration cannot be read, the answer is `success: false` with error
+    code `CONFIG_UNAVAILABLE` and nothing is saved.
+
     **Validation Rules**:
     - enabled_strategies: Must be non-empty list of valid strategy IDs
     - symbols: Must be uppercase, valid format (e.g., BTCUSDT, ETHUSDT)
@@ -1285,6 +1311,8 @@ async def update_application_config(request: AppConfigUpdateRequest):
 
         # Get current config to merge with updates
         current_config = await manager.get_config()
+        if current_config.get("source") == "last_good":
+            return _config_unavailable()
 
         # Build updated config (only include provided fields)
         updated_config = {}

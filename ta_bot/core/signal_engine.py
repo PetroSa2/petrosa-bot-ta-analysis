@@ -166,7 +166,8 @@ class SignalEngine:
             df: DataFrame with OHLCV data
             symbol: Trading symbol (e.g., 'BTCUSDT')
             period: Timeframe (e.g., '5m', '15m')
-            enabled_strategies: Optional list of strategy IDs to run (filters strategies)
+            enabled_strategies: Strategy IDs to run. An empty list runs none; None (no
+                list given) runs every strategy.
             min_confidence: Optional minimum confidence threshold for signals
             max_confidence: Optional maximum confidence threshold for signals
             strategy_configs: Optional per-strategy resolved configuration, keyed by
@@ -189,7 +190,7 @@ class SignalEngine:
             span.set_attribute("symbol", symbol)
             span.set_attribute("timeframe", period)
             span.set_attribute("candle_count", len(df) if df is not None else 0)
-            if enabled_strategies:
+            if enabled_strategies is not None:
                 span.set_attribute("enabled_strategies_count", len(enabled_strategies))
             if min_confidence is not None:
                 span.set_attribute("min_confidence", min_confidence)
@@ -221,7 +222,7 @@ class SignalEngine:
 
             # Determine which strategies to run
             strategies_to_run = self.strategies
-            if enabled_strategies:
+            if enabled_strategies is not None:
                 # Filter to only enabled strategies
                 strategies_to_run = {
                     name: strategy

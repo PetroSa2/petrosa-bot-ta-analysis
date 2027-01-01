@@ -331,7 +331,7 @@ class NATSListener:
         Resolve per-strategy configuration ahead of a synchronous analysis cycle (#283).
 
         For each strategy that will actually run (either `enabled_strategies`, or —
-        when that runtime filter is unset — every strategy `SignalEngine` knows
+        when that runtime filter is None — every strategy `SignalEngine` knows
         about), calls the async `StrategyConfigManager.get_config(strategy_id,
         symbol)`, which implements the full resolution order: symbol override ->
         global override -> `defaults.py` -> auto-persisted default. Results are
@@ -354,7 +354,11 @@ class NATSListener:
         if self.strategy_config_manager is None:
             return None
 
-        target_names = enabled_strategies or list(self.signal_engine.strategies.keys())
+        target_names = (
+            list(self.signal_engine.strategies.keys())
+            if enabled_strategies is None
+            else enabled_strategies
+        )
         if not target_names:
             return None
 
@@ -391,7 +395,7 @@ class NATSListener:
                     )
                 except Exception as e:
                     logger.warning(
-                        f"Failed to load runtime config, using defaults: {e}"
+                        f"Failed to load runtime config, no strategy runs: {e}"
                     )
 
             # Determine symbols and timeframes from runtime config or defaults
@@ -438,13 +442,16 @@ class NATSListener:
 
             logger.debug("Fetched candle data", extra={"candle_count": len(df)})
 
-            # Extract runtime configuration parameters
-            enabled_strategies = None
+            # Extract runtime configuration parameters. With a config manager wired, a
+            # missing list means "none": only a list that was read may enable strategies.
+            enabled_strategies: list[str] | None = (
+                [] if self.app_config_manager else None
+            )
             min_confidence = None
             max_confidence = None
 
             if runtime_config:
-                enabled_strategies = runtime_config.get("enabled_strategies")
+                enabled_strategies = runtime_config.get("enabled_strategies") or []
                 min_confidence = runtime_config.get("min_confidence")
                 max_confidence = runtime_config.get("max_confidence")
 

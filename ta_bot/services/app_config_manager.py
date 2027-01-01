@@ -56,6 +56,9 @@ class AppConfigManager:
         # Cache: (config, timestamp)
         self._cache: tuple[dict[str, Any], float] | None = None
 
+        # Newest config read from, or accepted by, Data Manager; used when a read fails
+        self._last_good: dict[str, Any] | None = None
+
         # Background tasks
         self._cache_refresh_task: asyncio.Task | None = None
         self._running = False
@@ -86,7 +89,9 @@ class AppConfigManager:
         """
         Get application configuration.
 
-        Checks the cache, then the Data Manager service, then safe defaults.
+        Checks the cache, then the Data Manager service. When that read gives no
+        config, the last good config stays in force (source "last_good"). Without one,
+        the defaults apply, and their empty strategy list runs no strategy.
 
         Returns:
             Dictionary containing:
@@ -117,6 +122,7 @@ class AppConfigManager:
                 config_doc = await self.data_manager_client.get_app_config()
                 if config_doc and config_doc.get("version", 0) > 0:
                     result = self._doc_to_config_result(config_doc, "data_manager")
+                    self._last_good = result.copy()
                     await self._report_missing_actionable_strategies(
                         result["enabled_strategies"]
                     )
@@ -127,8 +133,21 @@ class AppConfigManager:
             except Exception as e:
                 logger.warning(f"Data Manager service unavailable: {e}")
 
-        # Return defaults (should be provided by caller if no config exists)
-        logger.warning("No application configuration found in database, using defaults")
+        if self._last_good:
+            logger.warning(
+                "Application configuration could not be read, keeping version %s",
+                self._last_good["version"],
+            )
+            result = {**self._last_good, "source": "last_good"}
+            self._set_cache(result)
+            result["cache_hit"] = False
+            result["load_time_ms"] = (time.time() - start_time) * 1000
+            return result
+
+        logger.error(
+            "No application configuration read since start, no strategy runs until a "
+            "read succeeds"
+        )
         result = {
             "enabled_strategies": [],
             "symbols": [],
@@ -292,6 +311,9 @@ class AppConfigManager:
 
         # Invalidate cache
         self._invalidate_cache()
+        self._last_good = self._doc_to_config_result(
+            {**config, "version": new_version}, "data_manager"
+        )
 
         # Build response config
         app_config = AppConfig(
@@ -431,6 +453,7 @@ class AppConfigManager:
                         )
                         if success:
                             self._invalidate_cache()
+                            self._last_good = None
                             result = await self.get_config()
                             return True, AppConfig(**result), []
                     except Exception:
@@ -452,6 +475,7 @@ class AppConfigManager:
                         )
                         if success:
                             self._invalidate_cache()
+                            self._last_good = None
                             result = await self.get_config()
                             return True, AppConfig(**result), []
                     except Exception:
